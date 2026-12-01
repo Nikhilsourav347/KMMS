@@ -11,7 +11,35 @@ final repositoryProvider = Provider<MillData>(
   (ref) => ref.watch(millDataProvider)!,
 );
 
-enum Dataset { machines, schedule, jobs, production }
+enum Dataset { machines, schedule, jobs, production, notifications, activity }
+
+final operationsProvider = Provider<StaffOperations?>((ref) {
+  final repository = ref.watch(millDataProvider);
+  return repository is StaffOperations ? repository as StaffOperations : null;
+});
+
+final inboxProvider = FutureProvider.autoDispose<RowData>((ref) {
+  ref.watch(
+    revisionsProvider(Dataset.notifications).select((update) => update.value),
+  );
+  return ref.watch(operationsProvider)!.inbox();
+});
+
+final scheduleUpdatesProvider = FutureProvider.autoDispose<List<RowData>>((
+  ref,
+) {
+  ref.watch(
+    revisionsProvider(Dataset.notifications).select((update) => update.value),
+  );
+  return ref.watch(operationsProvider)!.scheduleUpdates();
+});
+
+final activityProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
+  ref.watch(
+    revisionsProvider(Dataset.activity).select((update) => update.value),
+  );
+  return ref.watch(operationsProvider)!.recentActivity();
+});
 
 final revisionsProvider = StreamProvider.autoDispose.family<int, Dataset>(
   (ref, dataset) => ref.watch(repositoryProvider).updates(dataset),
@@ -43,6 +71,30 @@ typedef MachineScheduleRow = ({RowData machine, Set<String> bookedDates});
 
 typedef MachineStatus = ({bool running, int revision});
 typedef MachineStatusUpdate = ({int id, String date, MachineStatus status});
+
+abstract interface class StaffOperations {
+  Future<RowData> rangeReport(
+    DateTime start,
+    DateTime end, {
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+  });
+  Future<List<RowData>> bookings(DateTime first, DateTime last);
+  Future<void> saveBooking(
+    int machine,
+    DateTime start,
+    DateTime end,
+    String remarks, {
+    RowData? existing,
+    bool cancel = false,
+  });
+  Future<bool> removeJob(RowData job);
+  Future<void> deleteProduction(RowData entry);
+  Future<RowData> inbox();
+  Future<void> markRead({int? id, int? through});
+  Future<List<RowData>> scheduleUpdates();
+  Future<List<RowData>> recentActivity();
+}
 
 abstract interface class MillData {
   MillAuth get auth;

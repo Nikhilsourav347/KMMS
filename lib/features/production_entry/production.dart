@@ -104,6 +104,17 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    ref.listen(
+      revisionsProvider(Dataset.production).select((update) => update.value),
+      (_, revision) {
+        if (revision != null &&
+            !busy &&
+            details != null &&
+            _sheetKey.currentState?.changed != true) {
+          setState(_read);
+        }
+      },
+    );
     final jobs = ref.watch(jobsProvider);
     return PageBody(
       children: [
@@ -151,7 +162,8 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
                   enabled: date != null && shift != null && !busy,
                   options: {
                     for (final j in list)
-                      j['id'] as String: '${j['job_number']} · ${j['party']}',
+                      if (j['archived_at'] == null)
+                        j['id'] as String: '${j['job_number']} · ${j['party']}',
                   },
                   onChanged: (value) => _changeFilters(() => jobId = value),
                 ),
@@ -192,6 +204,11 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
               if (job == null) {
                 return const Notice(
                   'This job is unavailable. Select another job.',
+                );
+              }
+              if (job['archived_at'] != null) {
+                return const Notice(
+                  'This job is archived. Select another job to record production.',
                 );
               }
               return _Sheet(
@@ -468,11 +485,18 @@ enum _HistoryGroup {
 }
 
 final _entriesProvider = FutureProvider.autoDispose
-    .family<RowData, (DateTime, DateTime)>((ref, dates) {
-      ref.watch(revisionsProvider(Dataset.production));
+    .family<RowData, (DateTime, DateTime, Shift?, String?)>((ref, filters) {
+      ref.watch(
+        revisionsProvider(Dataset.production).select((update) => update.value),
+      );
       return ref
           .read(repositoryProvider)
-          .report(start: dates.$1, end: dates.$2);
+          .report(
+            start: filters.$1,
+            end: filters.$2,
+            shift: filters.$3,
+            jobId: filters.$4,
+          );
     });
 
 class _ProductionHistory extends ConsumerStatefulWidget {
@@ -485,10 +509,68 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
   DateTime end = indiaToday();
   late DateTime start = DateTime(end.year, end.month, end.day - 6);
   _HistoryGroup group = _HistoryGroup.date;
+  Shift? shift;
+  String? jobId;
+  final pending = <String>{};
+
+  Future<void> changeEntry(RowData entry, {required bool delete}) async {
+    final id = entry['id'] as String;
+    if (!pending.add(id)) return;
+    setState(() {});
+    final productionDate = DateTime.parse(entry['production_date'] as String);
+    final entryShift = Shift.values.byName(entry['shift'] as String);
+    final summary =
+        'Job ${entry['job_number']} · DIA ${entry['dia']}\n'
+        '${prettyDate(productionDate)} · ${entryShift.label} shift · ${kg(grams(entry['quantity_kg']))} kg';
+    try {
+      if (delete) {
+        final agreed = await confirm(
+          context,
+          'Delete production entry?',
+          summary,
+          action: 'Delete entry',
+        );
+        if (!mounted || !agreed) return;
+        await ref.read(operationsProvider)!.deleteProduction(entry);
+      } else {
+        final quantity = await showDialog<String>(
+          context: context,
+          builder: (_) => _EditEntryDialog(summary: summary, entry: entry),
+        );
+        if (!mounted || quantity == null) return;
+        await ref.read(repositoryProvider).saveProduction(
+          entry['job_id'] as String,
+          productionDate,
+          entryShift,
+          [
+            {
+              'program_id': entry['program_id'],
+              'version': entry['updated_at'],
+              'quantity_kg': quantity,
+            },
+          ],
+        );
+      }
+      if (mounted) {
+        ref.invalidate(_entriesProvider((start, end, shift, jobId)));
+        notify(
+          context,
+          delete ? 'Production entry deleted.' : 'Production entry updated.',
+        );
+      }
+    } catch (error) {
+      if (mounted) notify(context, friendlyError(error));
+    } finally {
+      if (mounted) setState(() => pending.remove(id));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final result = ref.watch(_entriesProvider((start, end)));
+    final provider = _entriesProvider((start, end, shift, jobId));
+    final result = ref.watch(provider);
+    final jobs = ref.watch(jobsProvider);
+    final canEdit = ref.watch(operationsProvider) != null;
     return PageBody(
       children: [
         const SectionTitle('Production history'),
@@ -524,6 +606,38 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
                       child: Text('Group by ${option.label}'),
                     ),
                 ],
+              ),
+              DropdownButton<Shift?>(
+                value: shift,
+                onChanged: (value) => setState(() => shift = value),
+                items: [
+                  const DropdownMenuItem(
+                    value: null,
+                    child: Text('Both shifts'),
+                  ),
+                  for (final option in Shift.values)
+                    DropdownMenuItem(
+                      value: option,
+                      child: Text('${option.label} shift'),
+                    ),
+                ],
+              ),
+              SizedBox(
+                width: 290,
+                child: loadView(
+                  jobs,
+                  (list) => SearchPicker(
+                    label: 'Search by job number',
+                    value: jobId,
+                    options: {
+                      for (final job in list)
+                        job['id'] as String:
+                            '${job['job_number']} · ${job['party']}',
+                    },
+                    onChanged: (value) => setState(() => jobId = value),
+                  ),
+                  () => ref.invalidate(jobsProvider),
+                ),
               ),
             ],
           ),
@@ -564,15 +678,101 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
                           subtitle: Text(
                             '${dbDateLabel(e['production_date'])} · ${Shift.values.byName(e['shift']).label} · ${e['specification']}',
                           ),
-                          trailing: Text('${kg(grams(e['quantity_kg']))} kg'),
+                          trailing: Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text('${kg(grams(e['quantity_kg']))} kg'),
+                              if (canEdit)
+                                PopupMenuButton<bool>(
+                                  tooltip: 'Production entry actions',
+                                  enabled: !pending.contains(e['id']),
+                                  onSelected: (delete) =>
+                                      changeEntry(e, delete: delete),
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: false,
+                                      child: Text('Edit quantity'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: true,
+                                      child: Text('Delete entry'),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
                         ),
                     ],
                   ),
               ],
             ),
           );
-        }, () => ref.invalidate(_entriesProvider((start, end)))),
+        }, () => ref.invalidate(provider)),
       ],
     );
   }
+}
+
+class _EditEntryDialog extends StatefulWidget {
+  const _EditEntryDialog({required this.summary, required this.entry});
+  final String summary;
+  final RowData entry;
+
+  @override
+  State<_EditEntryDialog> createState() => _EditEntryDialogState();
+}
+
+class _EditEntryDialogState extends State<_EditEntryDialog> {
+  final form = GlobalKey<FormState>();
+  late final quantity = TextEditingController(
+    text: kg(grams(widget.entry['quantity_kg'])),
+  );
+
+  @override
+  void dispose() {
+    quantity.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Edit production entry'),
+    content: Form(
+      key: form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: [
+          Text(widget.summary),
+          TextFormField(
+            controller: quantity,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'Production quantity (kg)',
+            ),
+            validator: (value) {
+              final grams = parseGrams(value);
+              return grams == null || grams < 0
+                  ? 'Enter a non-negative quantity with up to 3 decimals.'
+                  : null;
+            },
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (form.currentState!.validate()) {
+            Navigator.pop(context, quantity.text.trim());
+          }
+        },
+        child: const Text('Save quantity'),
+      ),
+    ],
+  );
 }

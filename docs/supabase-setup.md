@@ -12,6 +12,10 @@ The current app requires Supabase and internet access for staff sign-in and shar
    - [003 · Reporting and shift rollover](../supabase/migrations/202611250003_reporting_cron.sql)
    - [004 · Production sheet](../supabase/migrations/202611250004_production_sheet.sql)
    - [005 · Current app operations](../supabase/migrations/202611250005_current_app.sql)
+   - [006 · Machine retirement and staff provisioning](../supabase/migrations/202611250006_machine_retirement_and_staff.sql)
+   - [007 · Machine DIA labels](../supabase/migrations/202611260007_machine_dia_labels.sql)
+   - [008 · Dynamic DIA and reporting](../supabase/migrations/202611260008_dynamic_dia_and_reporting.sql)
+   - [009 · Staff operations, notifications and report selection](../supabase/migrations/202612010009_staff_operations.sql)
 3. Under **Authentication**, enable the **Email** provider, disable **Allow new users to sign up**, and set the minimum password length to **12**. In **URL Configuration**, use `https://nikhilsourav347.github.io/KMMS/` as the **Site URL** for this deployment.
 4. In **Authentication → Users**, choose **Add user → Create new user**. Enter the first administrator’s actual work email and strong password and select **Auto Confirm User**. Copy the user’s UUID from the Users list. In **SQL Editor**, paste the query below, replace both placeholders, and run it.
 

@@ -28,7 +28,7 @@ class MillApp extends StatefulWidget {
 class _MillAppState extends State<MillApp> {
   late final preferences = SharedPreferences.getInstance();
   final backButton = RootBackButtonDispatcher();
-  late final router = MillRouter(
+  late final MillRouter router = MillRouter(
     home: (context) => AnimatedSwitcher(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -39,6 +39,9 @@ class _MillAppState extends State<MillApp> {
     page: (context, module, role) => ModulePage(
       module: module,
       role: role,
+      theme: theme,
+      onTheme: changeTheme,
+      openProfile: () => router.open(context, Module.profile),
       logout: () async {
         if (await confirm(
               context,

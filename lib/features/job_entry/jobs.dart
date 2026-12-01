@@ -7,16 +7,18 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 
 class JobsScreen extends ConsumerStatefulWidget {
-  const JobsScreen({super.key});
+  const JobsScreen({super.key, this.readOnly = false});
+  final bool readOnly;
   @override
   ConsumerState<JobsScreen> createState() => _JobsScreenState();
 }
 
-enum _JobFilter { all, pending, completed }
+enum _JobFilter { all, pending, completed, archived }
 
 class _JobsScreenState extends ConsumerState<JobsScreen> {
   var filter = _JobFilter.all;
   String query = '';
+  final removing = <String>{};
 
   Future<void> edit([RowData? job]) async {
     final saved = await showDialog<bool>(
@@ -30,19 +32,51 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
     }
   }
 
+  Future<void> remove(RowData job, StaffOperations operations) async {
+    final id = job['id'] as String;
+    if (!removing.add(id)) return;
+    setState(() {});
+    try {
+      final approved = await confirm(
+        context,
+        'Delete job ${job['job_number']}?',
+        '${job['party']}. A job with production, bookings or other dependencies will be archived with its history.',
+        action: 'Delete or archive',
+      );
+      if (!mounted || !approved) return;
+      final archived = await operations.removeJob(job);
+      if (mounted) {
+        ref.invalidate(jobsProvider);
+        notify(
+          context,
+          archived ? 'Job archived. Its history was kept.' : 'Job deleted.',
+        );
+      }
+    } catch (error) {
+      if (mounted) notify(context, friendlyError(error));
+    } finally {
+      if (mounted) setState(() => removing.remove(id));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = ref.watch(jobsProvider);
+    final operations = ref.watch(operationsProvider);
     return PageBody(
       children: [
         SectionTitle(
-          'Job Entry',
-          detail: 'Manage orders and their individual knitting programs.',
-          action: FilledButton.icon(
-            onPressed: edit,
-            icon: const Icon(Icons.add),
-            label: const Text('New job'),
-          ),
+          widget.readOnly ? 'Job Monitoring' : 'Job Entry',
+          detail: widget.readOnly
+              ? 'Review orders and production progress.'
+              : 'Manage orders and their individual knitting programs.',
+          action: widget.readOnly
+              ? null
+              : FilledButton.icon(
+                  onPressed: edit,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New job'),
+                ),
         ),
         Panel(
           child: Column(
@@ -65,6 +99,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                     (_JobFilter.all, 'All jobs'),
                     (_JobFilter.pending, 'Pending'),
                     (_JobFilter.completed, 'Completed'),
+                    (_JobFilter.archived, 'Archived'),
                   ])
                     ChoiceChip(
                       label: Text(label),
@@ -79,9 +114,14 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
         loadView(data, (jobs) {
           final visible = jobs.where(
             (job) =>
-                (filter == _JobFilter.all ||
-                    (job['completed'] == true) ==
-                        (filter == _JobFilter.completed)) &&
+                (switch (filter) {
+                  _JobFilter.all => job['archived_at'] == null,
+                  _JobFilter.pending =>
+                    job['archived_at'] == null && job['completed'] != true,
+                  _JobFilter.completed =>
+                    job['archived_at'] == null && job['completed'] == true,
+                  _JobFilter.archived => job['archived_at'] != null,
+                }) &&
                 ('${job['job_number']}'.toLowerCase().contains(query) ||
                     '${job['party']}'.toLowerCase().contains(query)),
           );
@@ -97,10 +137,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
               children: [
                 for (final job in visible)
                   ListTile(
-                    onTap: () => showDialog<void>(
-                      context: context,
-                      builder: (_) => _JobDetails(job: job),
-                    ),
+                    onTap: () => showJobDetails(context, job),
                     title: Text(
                       '${job['job_number']} · ${job['party']}',
                       style: Theme.of(context).textTheme.titleSmall,
@@ -119,11 +156,24 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                                 ? runningGreen
                                 : pendingAmber,
                           ),
-                        IconButton(
-                          tooltip: 'Edit job ${job['job_number']}',
-                          onPressed: () => edit(job),
-                          icon: const Icon(Icons.edit_outlined),
-                        ),
+                        if (!widget.readOnly && job['archived_at'] == null)
+                          IconButton(
+                            tooltip: 'Edit job ${job['job_number']}',
+                            onPressed: removing.contains(job['id'])
+                                ? null
+                                : () => edit(job),
+                            icon: const Icon(Icons.edit_outlined),
+                          ),
+                        if (!widget.readOnly &&
+                            job['archived_at'] == null &&
+                            operations != null)
+                          IconButton(
+                            tooltip: 'Delete job ${job['job_number']}',
+                            onPressed: removing.contains(job['id'])
+                                ? null
+                                : () => remove(job, operations),
+                            icon: const Icon(Icons.delete_outline),
+                          ),
                       ],
                     ),
                   ),
@@ -136,6 +186,12 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
   }
 }
 
+Future<void> showJobDetails(BuildContext context, RowData job) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => _JobDetails(job: job),
+    );
+
 class _JobDetails extends ConsumerStatefulWidget {
   const _JobDetails({required this.job});
   final RowData job;
@@ -144,9 +200,15 @@ class _JobDetails extends ConsumerStatefulWidget {
 }
 
 class _JobDetailsState extends ConsumerState<_JobDetails> {
-  late Future<List<RowData>> details = ref
-      .read(repositoryProvider)
-      .programs(widget.job['id']);
+  Future<List<RowData>> _programs() async {
+    if (widget.job['deleted'] == true) return rows(widget.job['programs']);
+    final programs = await ref
+        .read(repositoryProvider)
+        .programs(widget.job['id'] as String);
+    return programs.isEmpty ? rows(widget.job['programs']) : programs;
+  }
+
+  late Future<List<RowData>> details = _programs();
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -163,7 +225,13 @@ class _JobDetailsState extends ConsumerState<_JobDetails> {
             ),
             Text('Yarn · ${widget.job['yarn']}'),
             Text(
-              'Status · ${widget.job['completed'] == true ? 'Completed' : 'Pending'}',
+              'Status · ${widget.job['deleted'] == true
+                  ? 'Deleted'
+                  : widget.job['archived_at'] != null
+                  ? 'Archived'
+                  : widget.job['completed'] == true
+                  ? 'Completed'
+                  : 'Pending'}',
             ),
             const SizedBox(height: 12),
             FutureBuilder<List<RowData>>(
@@ -173,11 +241,7 @@ class _JobDetailsState extends ConsumerState<_JobDetails> {
                   return Notice(
                     friendlyError(snapshot.error!),
                     action: TextButton(
-                      onPressed: () => setState(
-                        () => details = ref
-                            .read(repositoryProvider)
-                            .programs(widget.job['id']),
-                      ),
+                      onPressed: () => setState(() => details = _programs()),
                       child: const Text('Retry'),
                     ),
                   );
@@ -194,7 +258,7 @@ class _JobDetailsState extends ConsumerState<_JobDetails> {
                         subtitle: Text(
                           'Loop ${p['loop_length']} · ${p['specification']}\n'
                           'Remarks · ${cellText(p['remarks'])}\n'
-                          'Ordered ${kg(grams(p['ordered_kg']))} kg · Produced ${kg(grams(p['produced_kg']))} kg · Balance ${kg(grams(p['balance_kg']))} kg',
+                          'Ordered ${kg(grams(p['ordered_kg']))} kg · Cumulative production ${kg(grams(p['produced_kg']))} kg · Balance ${kg(grams(p['balance_kg']))} kg',
                         ),
                       ),
                   ],

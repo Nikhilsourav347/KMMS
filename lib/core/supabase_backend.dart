@@ -189,7 +189,7 @@ Future<T> _cloud<T>(Future<T> Function() run) async {
   }
 }
 
-class SupabaseMill implements MillData {
+class SupabaseMill implements MillData, StaffOperations {
   SupabaseMill(
     this.client, {
     required bool recoveryPending,
@@ -260,16 +260,16 @@ class SupabaseMill implements MillData {
       case 'machine_status' || 'machine_status_history':
         _machineStatusChanged();
       case 'machines':
-        _changed([Dataset.machines, Dataset.schedule]);
+        _changed([Dataset.machines, Dataset.schedule, Dataset.activity]);
         _machineStatusChanged();
       case 'schedules':
-        _changed([Dataset.schedule]);
-      case 'production_entries' ||
-          'jobs' ||
-          'job_programs' ||
-          'parties' ||
-          'specifications':
+        _changed([Dataset.schedule, Dataset.activity]);
+      case 'production_entries' || 'jobs':
+        _changed([Dataset.jobs, Dataset.production, Dataset.activity]);
+      case 'job_programs' || 'parties' || 'specifications':
         _changed([Dataset.jobs, Dataset.production]);
+      case 'ukm_events' || 'ukm_event_reads':
+        _changed([Dataset.notifications]);
     }
   }
 
@@ -288,6 +288,8 @@ class SupabaseMill implements MillData {
       'production_entries',
       'parties',
       'specifications',
+      'ukm_events',
+      'ukm_event_reads',
     ]) {
       channel.onPostgresChanges(
         event: PostgresChangeEvent.all,
@@ -426,6 +428,82 @@ class SupabaseMill implements MillData {
   );
 
   @override
+  Future<List<RowData>> bookings(DateTime first, DateTime last) async => rows(
+    await _rpc('ukm_bookings', {
+      'p_first': isoDate(first),
+      'p_last': isoDate(last),
+    }),
+  );
+
+  @override
+  Future<void> saveBooking(
+    int machine,
+    DateTime start,
+    DateTime end,
+    String remarks, {
+    RowData? existing,
+    bool cancel = false,
+  }) => _mutate(
+    'ukm_manage_booking',
+    {
+      'p_machine': machine,
+      'p_id': existing?['id'],
+      'p_version': existing?['updated_at'],
+      'p_start': isoDate(start),
+      'p_end': isoDate(end),
+      'p_remarks': remarks,
+      'p_cancel': cancel,
+    },
+    [Dataset.schedule, Dataset.notifications, Dataset.activity],
+  );
+
+  @override
+  Future<bool> removeJob(RowData job) async {
+    final result = await _rpc('ukm_remove_job', {
+      'p_id': job['id'],
+      'p_version': job['updated_at'],
+    });
+    _changed([
+      Dataset.jobs,
+      Dataset.production,
+      Dataset.notifications,
+      Dataset.activity,
+    ]);
+    return result == 'archived';
+  }
+
+  @override
+  Future<void> deleteProduction(RowData entry) => _mutate(
+    'ukm_delete_production',
+    {'p_id': entry['id'], 'p_version': entry['updated_at']},
+    [Dataset.jobs, Dataset.production, Dataset.activity],
+  );
+
+  @override
+  Future<RowData> inbox() async => await _rpc('ukm_inbox') as RowData;
+
+  @override
+  Future<void> markRead({int? id, int? through}) => _mutate(
+    'ukm_mark_read',
+    {'p_id': id, 'p_through': through},
+    [Dataset.notifications],
+  );
+
+  @override
+  Future<List<RowData>> scheduleUpdates() => _cloud(
+    () => client
+        .from('ukm_events')
+        .select()
+        .eq('category', 'schedule')
+        .order('id', ascending: false)
+        .limit(20),
+  );
+
+  @override
+  Future<List<RowData>> recentActivity() async =>
+      rows(await _rpc('ukm_recent_activity'));
+
+  @override
   Future<List<RowData>> names(String table) => _pages(
     (start, end) => client
         .from(table == 'parties' ? 'parties' : 'specifications')
@@ -535,6 +613,21 @@ class SupabaseMill implements MillData {
               })
               as List)
           .cast<String>();
+
+  @override
+  Future<RowData> rangeReport(
+    DateTime start,
+    DateTime end, {
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+  }) async =>
+      await _rpc('ukm_report_selection', {
+            'p_start': isoDate(start),
+            'p_end': isoDate(end),
+            'p_jobs': jobIds.isEmpty ? null : jobIds.toList(),
+            'p_dias': dias.isEmpty ? null : dias.toList(),
+          })
+          as RowData;
 }
 
 class SupabaseMillAuth implements MillAuth {

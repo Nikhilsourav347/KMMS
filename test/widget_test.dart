@@ -13,6 +13,7 @@ import 'package:ukm/core/theme.dart';
 import 'package:ukm/core/widgets.dart';
 import 'package:ukm/features/authentication/authentication.dart';
 import 'package:ukm/features/job_entry/jobs.dart';
+import 'package:ukm/features/notifications/notifications.dart';
 import 'package:ukm/features/production_entry/production.dart';
 import 'package:ukm/features/reports/reports.dart';
 import 'package:ukm/features/reports/report_model.dart';
@@ -22,7 +23,8 @@ class _ProductionFixture implements MillData {
   final registryChanges = StreamController<int>.broadcast();
   final dias = ['24', '26', '30A', '30A'];
   List<RowData> savedPrograms = [];
-  final reportCalls = <(DateTime?, DateTime?, String?, String?, String?)>[];
+  final reportCalls = <(DateTime?, DateTime?, Shift?, String?, String?)>[];
+  final extraReportJobs = <RowData>[];
   final sheetCalls = <(String, DateTime, Shift)>[];
   bool reportHasData = false;
 
@@ -39,7 +41,11 @@ class _ProductionFixture implements MillData {
   @override
   Future<List<RowData>> jobs() async => [
     {'id': 'test', 'job_number': 'QA-024', 'party': 'Fixture party'},
+    ...extraReportJobs,
   ];
+
+  @override
+  Future<List<RowData>> programs(String jobId) async => [];
 
   @override
   Future<List<RowData>> names(String table) async => [
@@ -60,7 +66,7 @@ class _ProductionFixture implements MillData {
     String? partyId,
     String? dia,
   }) async {
-    reportCalls.add((start, end, jobId, partyId, dia));
+    reportCalls.add((start, end, shift, jobId, dia));
     if (!reportHasData) return {'entries': [], 'programs': [], 'days': []};
     final program = {
       'id': 'program',
@@ -88,7 +94,13 @@ class _ProductionFixture implements MillData {
     };
     return {
       'entries': [
-        {...daily, 'shift': 'night', 'quantity_kg': 20},
+        {
+          ...daily,
+          'id': 'entry',
+          'updated_at': '2026-11-26T01:00:00Z',
+          'shift': 'night',
+          'quantity_kg': 20,
+        },
       ],
       'programs': [program],
       'days': [daily],
@@ -152,8 +164,186 @@ class _ProductionFixture implements MillData {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _StaffFixture extends _ProductionFixture implements StaffOperations {
+  bool read = false;
+  final deleted = <String>[];
+  final removed = <String>[];
+
+  @override
+  Future<RowData> inbox() async => {
+    'unread': read ? 0 : 1,
+    'events': [
+      {
+        'id': 12,
+        'category': 'job',
+        'action': 'created',
+        'actor_role': 'manager',
+        'actor_name': 'Fixture Manager',
+        'recorded_at': '2026-11-26T01:00:00Z',
+        'is_read': read,
+        'subject': {
+          'id': 'test',
+          'job_number': 'QA-024',
+          'party': 'Fixture party',
+          'yarn': 'Cotton',
+          'ordered_kg': 100,
+          'job_date': '2026-11-25',
+          'programs': <RowData>[],
+        },
+      },
+    ],
+  };
+
+  @override
+  Future<void> markRead({int? id, int? through}) async {
+    if ((id ?? through) == 12) read = true;
+  }
+
+  @override
+  Future<void> deleteProduction(RowData entry) async {
+    deleted.add(entry['id'] as String);
+    reportHasData = false;
+  }
+
+  @override
+  Future<bool> removeJob(RowData job) async {
+    removed.add(job['id'] as String);
+    return true;
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'Profile changes and persists appearance from the top-right entry point',
+    (tester) async {
+      final backend = _StartupBackend();
+      backend.auth.currentStaff = const Staff('Fixture', StaffRole.manager);
+      await tester.pumpWidget(MillApp(openBackend: () async => backend));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      expect(find.text('Forgot current password'), findsOneWidget);
+      await tester.ensureVisible(find.text('Dark Mode'));
+      await tester.tap(find.text('Dark Mode'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+        ThemeMode.dark,
+      );
+      expect(
+        (await SharedPreferences.getInstance()).getString('ukm_theme'),
+        'dark',
+      );
+    },
+  );
+
+  testWidgets(
+    'staff notification opens a read-only job and clears the unread badge',
+    (tester) async {
+      final store = _StaffFixture();
+      addTearDown(store.registryChanges.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: MaterialApp(
+            home: Scaffold(appBar: AppBar(actions: const [NotificationBell()])),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Notifications · 1 unread'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Job QA-024 created'));
+      await tester.pumpAndSettle();
+      expect(find.text('Job QA-024'), findsOneWidget);
+      expect(find.byTooltip('Edit job QA-024'), findsNothing);
+      expect(store.read, isTrue);
+      await tester.tap(find.text('Close').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Notifications'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'production history confirms edits and deletes the selected entry',
+    (tester) async {
+      final store = _StaffFixture()..reportHasData = true;
+      addTearDown(store.registryChanges.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: const MaterialApp(home: Scaffold(body: ProductionScreen())),
+        ),
+      );
+      await tester.tap(find.text('Entry history'));
+      await tester.pumpAndSettle();
+      final from = DateTime(
+        indiaToday().year,
+        indiaToday().month,
+        indiaToday().day - 6,
+      );
+      await tester.tap(find.text(prettyDate(from)));
+      await tester.pumpAndSettle();
+      final actions = find.byTooltip('Production entry actions');
+      await tester.ensureVisible(actions);
+      await tester.tap(actions);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit quantity'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), '19.125');
+      await tester.tap(find.text('Save quantity'));
+      await tester.pumpAndSettle();
+      expect(store.entries[Shift.night], {'program': '19.125'});
+      await tester.ensureVisible(actions);
+      await tester.tap(actions);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete entry'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Job QA-024 · DIA 30A'), findsOneWidget);
+      await tester.tap(find.text('Delete entry'));
+      await tester.pumpAndSettle();
+      expect(store.deleted, ['entry']);
+      expect(
+        find.text('No production entries in this period.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Admin jobs are read-only and Manager removal requires confirmation',
+    (tester) async {
+      final store = _StaffFixture();
+      addTearDown(store.registryChanges.close);
+      Future<void> show({required bool readOnly}) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [millDataProvider.overrideWithValue(store)],
+            child: MaterialApp(
+              home: Scaffold(body: JobsScreen(readOnly: readOnly)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show(readOnly: true);
+      expect(find.text('Job Monitoring'), findsOneWidget);
+      expect(find.byTooltip('Edit job QA-024'), findsNothing);
+      expect(find.byTooltip('Delete job QA-024'), findsNothing);
+      await show(readOnly: false);
+      await tester.tap(find.byTooltip('Delete job QA-024'));
+      await tester.pumpAndSettle();
+      expect(store.removed, isEmpty);
+      await tester.tap(find.text('Delete or archive'));
+      await tester.pumpAndSettle();
+      expect(store.removed, ['test']);
+    },
+  );
   testWidgets('first launch retries the backend and opens staff sign-in', (
     tester,
   ) async {
@@ -302,11 +492,15 @@ void main() {
           );
           expect(find.text('Machine Operations'), findsOneWidget);
           for (final module in Module.values) {
+            if (module == Module.profile) continue;
             expect(
               find.text(module.titleFor(role)),
               module.availableTo(role) ? findsWidgets : findsNothing,
             );
           }
+          expect(find.byTooltip('Profile'), findsOneWidget);
+          expect(find.byTooltip('Notifications'), findsOneWidget);
+          expect(find.byTooltip('Appearance'), findsNothing);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
         },
@@ -545,103 +739,104 @@ void main() {
     );
   });
 
-  for (final (scope, useDia) in [
-    ('All Jobs and Parties', false),
-    ('Filter by Job Number', false),
-    ('Filter by Party Name', false),
-    ('All Jobs and Parties', true),
-    ('Filter by Job Number', true),
-    ('Filter by Party Name', true),
-  ]) {
-    testWidgets('date-range report accepts $scope with DIA filter $useDia', (
-      tester,
-    ) async {
-      final store = _ProductionFixture();
-      addTearDown(store.registryChanges.close);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [millDataProvider.overrideWithValue(store)],
-          child: const MaterialApp(home: Scaffold(body: ReportsScreen())),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Date range'));
-      await tester.pumpAndSettle();
-      expect(find.text('All DIA'), findsOneWidget);
-      expect(find.textContaining('From Date'), findsOneWidget);
-      expect(find.textContaining('To Date'), findsOneWidget);
-      await tester.tap(find.text(scope));
-      await tester.pumpAndSettle();
+  for (final byDia in [false, true]) {
+    testWidgets(
+      'date-range accepts multiple ${byDia ? 'DIAs' : 'job numbers'}',
+      (tester) async {
+        final store = _ProductionFixture();
+        store.extraReportJobs.add({
+          'id': 'other',
+          'job_number': 'QA-025',
+          'party': 'Another party',
+        });
+        addTearDown(store.registryChanges.close);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [millDataProvider.overrideWithValue(store)],
+            child: const MaterialApp(home: Scaffold(body: ReportsScreen())),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(ReportKind.range.label));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('From Date'), findsOneWidget);
+        expect(find.textContaining('To Date'), findsOneWidget);
 
-      if (scope == 'Filter by Job Number') {
-        await tester.tap(find.text('Select job number'));
+        final generate = find.text('Generate Report');
+        final generateButton = find.ancestor(
+          of: generate,
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+        );
+        expect(tester.widget<FilledButton>(generateButton).onPressed, isNull);
+        if (byDia) {
+          await tester.tap(find.text('DIA-wise'));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(
+          find.text(byDia ? 'Select DIA identifiers' : 'Select job numbers'),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('QA-024'));
-        await tester.pumpAndSettle();
-        expect(find.text('Party · Fixture party'), findsOneWidget);
-        expect(find.text('Select party name'), findsNothing);
-      }
-      if (scope == 'Filter by Party Name') {
-        await tester.tap(find.text('Select party name'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Fixture party'));
-        await tester.pumpAndSettle();
-        expect(find.text('Select job number'), findsNothing);
-      }
-      if (useDia) {
-        await tester.tap(find.text('All DIA'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('19RIB'));
-        await tester.pumpAndSettle();
-      }
-
-      final generate = find.text('Generate Report');
-      await tester.ensureVisible(generate);
-      await tester.tap(generate);
-      await tester.pumpAndSettle();
-      final (start, end, job, party, dia) = store.reportCalls.single;
-      expect(start, indiaToday());
-      expect(end, indiaToday());
-      expect(job, scope == 'Filter by Job Number' ? 'test' : null);
-      expect(party, scope == 'Filter by Party Name' ? 'party-1' : null);
-      expect(dia, useDia ? '19RIB' : null);
-      expect(
-        find.text('No production records found for the selected filters.'),
-        findsOneWidget,
-      );
-      expect(find.text('PDF preview'), findsNothing);
-
-      final from = find.byWidgetPredicate(
-        (widget) => widget is DateField && widget.label == 'From Date',
-      );
-      final today = indiaToday();
-      tester.widget<DateField>(from).onChanged!(
-        DateTime(today.year, today.month, today.day + 1),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.text('From Date must be on or before To Date.'),
-        findsOneWidget,
-      );
-      expect(
-        tester
-            .widget<FilledButton>(
-              find.ancestor(
-                of: generate,
-                matching: find.byWidgetPredicate(
-                  (widget) => widget is FilledButton,
+        await tester.tap(find.text(byDia ? 'Select All DIA' : 'Select All'));
+        await tester.pump();
+        await tester.tap(find.text('Clear Selection'));
+        await tester.pump();
+        expect(
+          tester
+              .widget<CheckboxListTile>(
+                find.widgetWithText(
+                  CheckboxListTile,
+                  byDia ? '19RIB' : 'QA-024',
                 ),
-              ),
-            )
-            .onPressed,
-        isNull,
-      );
-    });
+              )
+              .value,
+          isFalse,
+        );
+        await tester.tap(find.text(byDia ? '19RIB' : 'QA-024'));
+        await tester.pump();
+        await tester.enterText(find.byType(TextField), byDia ? '30a' : '025');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(byDia ? '30A' : 'QA-025'));
+        await tester.tap(find.text('Apply'));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(generate);
+        await tester.tap(generate);
+        await tester.pumpAndSettle();
+        final today = indiaToday();
+        expect(
+          store.reportCalls,
+          byDia
+              ? [(today, today, null, null, null)]
+              : [
+                  (null, today, null, 'test', null),
+                  (null, today, null, 'other', null),
+                ],
+        );
+        expect(
+          find.text('No production records found for the selected filters.'),
+          findsOneWidget,
+        );
+        expect(find.text('Generate PDF'), findsNothing);
+
+        final from = find.byWidgetPredicate(
+          (widget) => widget is DateField && widget.label == 'From Date',
+        );
+        tester.widget<DateField>(from).onChanged!(
+          today.add(const Duration(days: 1)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text('From Date must be on or before To Date.'),
+          findsOneWidget,
+        );
+        expect(tester.widget<FilledButton>(generateButton).onPressed, isNull);
+      },
+    );
   }
 
   for (final kind in ReportKind.values) {
     testWidgets(
-      '${kind.label} shows report data before export and clears on filter change',
+      '${kind.label} shows mandatory columns and regenerates after a display change',
       (tester) async {
         final store = _ProductionFixture()..reportHasData = true;
         addTearDown(store.registryChanges.close);
@@ -662,46 +857,64 @@ void main() {
         } else if (kind == ReportKind.shift) {
           await tester.tap(find.text('Night'));
           await tester.pumpAndSettle();
+        } else {
+          await tester.tap(find.text('Select job numbers'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('QA-024'));
+          await tester.tap(find.text('Apply'));
+          await tester.pumpAndSettle();
         }
 
+        final checkbox = find.widgetWithText(
+          CheckboxListTile,
+          'Show Day and Night Shift Breakdown',
+        );
         final generate = find.text('Generate Report');
         final export = find.text('Generate PDF');
+        expect(find.byType(CheckboxListTile), findsOneWidget);
+        expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
         expect(export, findsNothing);
         await tester.ensureVisible(generate);
         await tester.tap(generate);
         await tester.pumpAndSettle();
-        expect(find.text('Date-wise production (kg)'), findsOneWidget);
-        expect(find.text('30A'), findsNWidgets(3));
-        expect(find.text('Production Quantities (kg)'), findsOneWidget);
-        expect(find.text('Production History'), findsOneWidget);
-        expect(find.text('Produced in report'), findsOneWidget);
-        expect(find.text('Daily subtotal'), findsOneWidget);
+        expect(find.text('Production Quantity (kg)'), findsOneWidget);
+        expect(find.text('Cumulative Production (kg)'), findsOneWidget);
+        expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
+        expect(find.text('Day Shift (kg)'), findsNothing);
+        expect(find.text('Night Shift (kg)'), findsNothing);
         expect(find.text('PDF preview'), findsNothing);
         expect(export, findsOneWidget);
-        if (kind == ReportKind.job) {
-          await tester.ensureVisible(export);
-          await tester.tap(export);
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 400));
-          final preview = tester.widget<PdfReportScreen>(
-            find.byType(PdfReportScreen),
-          );
-          expect(preview.report.period, 20000);
-          expect(preview.report.balance, 80000);
-          expect(preview.report.request.jobId, 'test');
-          Navigator.of(tester.element(find.byType(PdfReportScreen))).pop();
-          await tester.pumpAndSettle();
-        }
 
-        final other = kind == ReportKind.job
-            ? ReportKind.daily
-            : ReportKind.job;
-        await tester.ensureVisible(find.text(other.label));
-        await tester.tap(find.text(other.label));
+        await tester.ensureVisible(checkbox);
+        await tester.tap(checkbox);
         await tester.pumpAndSettle();
         expect(export, findsNothing);
-        expect(find.text('Date-wise production (kg)'), findsNothing);
-        expect(find.text('Production History'), findsNothing);
+        expect(find.text('Production Quantity (kg)'), findsNothing);
+        await tester.ensureVisible(generate);
+        await tester.tap(generate);
+        await tester.pumpAndSettle();
+        expect(find.text('Day Shift (kg)'), findsOneWidget);
+        expect(find.text('Night Shift (kg)'), findsOneWidget);
+        expect(find.text('Total Production (kg)'), findsOneWidget);
+        expect(find.text('Cumulative Production (kg)'), findsOneWidget);
+        expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
+        expect(find.text('Production Quantity (kg)'), findsNothing);
+
+        await tester.ensureVisible(export);
+        await tester.tap(export);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final pdfScreen = find.byType(PdfReportScreen);
+        final preview = tester.widget<PdfReportScreen>(pdfScreen);
+        expect(preview.report.period, 20000);
+        expect(preview.report.request.showShiftBreakdown, isTrue);
+        expect(
+          preview.report.request.shift,
+          kind == ReportKind.shift ? Shift.night : null,
+        );
+        expect(preview.report.sections.single.records.single.last, '80');
+        Navigator.of(tester.element(pdfScreen)).pop();
+        await tester.pumpAndSettle();
       },
     );
   }
@@ -720,6 +933,13 @@ class _StartupAuth implements MillAuth {
   Stream<AuthFlow> get stateChanges => events.stream;
   @override
   Future<Staff?> restore() async => currentStaff;
+  @override
+  Future<RowData> profile() async => {
+    'full_name': currentStaff!.name,
+    'email': 'fixture@example.invalid',
+    'phone': '',
+    'role': currentStaff!.role.name,
+  };
   @override
   Future<Staff> signIn(String email, String password, {StaffRole? role}) async {
     throw const MillError('The email address or password is incorrect.');

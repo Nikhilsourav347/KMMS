@@ -16,11 +16,6 @@ final _title = pw.TextStyle(
   fontWeight: pw.FontWeight.bold,
   color: _darkBlue,
 );
-final _bold = pw.TextStyle(
-  fontSize: 8.5,
-  fontWeight: pw.FontWeight.bold,
-  color: _darkBlue,
-);
 final _columnTitle = pw.TextStyle(
   fontSize: 8,
   fontWeight: pw.FontWeight.bold,
@@ -34,45 +29,42 @@ pw.Table _table(
   Iterable<List<String>> data,
   List<double> widths, {
   required int numericFrom,
-  List<String>? subtotal,
 }) {
-  pw.TableRow row(
-    List<String> cells,
-    int index, {
-    bool header = false,
-    bool total = false,
-  }) => pw.TableRow(
-    repeat: header,
-    decoration: pw.BoxDecoration(
-      color: header
-          ? _blue
-          : total || index.isOdd
-          ? _cream
-          : PdfColors.white,
-    ),
-    children: [
-      for (final (i, cell) in cells.indexed)
-        pw.Container(
-          alignment: i >= numericFrom
-              ? pw.Alignment.centerRight
-              : pw.Alignment.centerLeft,
-          padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-          child: pw.Text(
-            cell,
-            style: header ? _columnTitle : (total ? _bold : _body),
-            textAlign: i >= numericFrom
-                ? pw.TextAlign.right
-                : pw.TextAlign.left,
-          ),
+  pw.TableRow row(List<String> cells, int index, {bool header = false}) =>
+      pw.TableRow(
+        repeat: header,
+        decoration: pw.BoxDecoration(
+          color: header
+              ? _blue
+              : index.isOdd
+              ? _cream
+              : PdfColors.white,
         ),
-    ],
-  );
+        children: [
+          for (final (i, cell) in cells.indexed)
+            pw.Container(
+              alignment: i >= numericFrom
+                  ? pw.Alignment.centerRight
+                  : pw.Alignment.centerLeft,
+              padding: const pw.EdgeInsets.symmetric(
+                horizontal: 5,
+                vertical: 5,
+              ),
+              child: pw.Text(
+                cell,
+                style: header ? _columnTitle : _body,
+                textAlign: i >= numericFrom
+                    ? pw.TextAlign.right
+                    : pw.TextAlign.left,
+              ),
+            ),
+        ],
+      );
 
   return pw.Table(
     children: [
       row(headers, 0, header: true),
       for (final (i, cells) in data.indexed) row(cells, i),
-      if (subtotal != null) row(subtotal, 0, total: true),
     ],
     border: const pw.TableBorder(
       horizontalInside: pw.BorderSide(color: _line, width: .35),
@@ -102,80 +94,47 @@ pw.Widget _total(String label, int amount) => pw.Container(
 );
 
 List<pw.Widget> _reportSections(ReportData report) => [
-  if ((report.request.kind == ReportKind.job
-          ? report.programs.firstOrNull
-          : null)
-      case final first?) ...[
-    pw.Text(
-      'Job date ${dbDateLabel(first['job_date'])}  ·  Yarn ${cellText(first['yarn'])}',
-      style: _body,
+  for (final section in report.sections) ...[
+    pw.NewPage(freeSpace: section.details.isEmpty ? 90 : 220),
+    _heading(section.title),
+    for (final (label, value) in section.details)
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(bottom: 3),
+        child: pw.Text('$label · $value', style: _body),
+      ),
+    if (section.details.isNotEmpty) pw.SizedBox(height: 6),
+    _table(
+      report.columns,
+      section.records,
+      [
+        1.05,
+        1,
+        1.4,
+        .68,
+        .65,
+        1.4,
+        for (final _ in report.columns.skip(ReportData.identityHeaders.length))
+          1,
+      ],
+      numericFrom: ReportData.identityHeaders.length,
     ),
-    pw.SizedBox(height: 8),
-  ],
-  pw.Wrap(
-    spacing: 7,
-    runSpacing: 7,
-    children: [
-      for (final (label, value) in report.productionSummary)
-        pw.Container(
-          width: 117,
-          padding: const pw.EdgeInsets.all(9),
-          decoration: const pw.BoxDecoration(color: _cream),
-          child: pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text(label, style: _body),
-              pw.SizedBox(height: 4),
-              pw.Text(value, style: _title),
-            ],
-          ),
+    if (section.records.isEmpty)
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 8),
+        child: pw.Text(
+          'No production records found for the selected filters.',
+          style: _body,
         ),
+      ),
+    if (report.sections.length > 1 ||
+        report.totalLabel != section.totalLabel) ...[
+      pw.SizedBox(height: 6),
+      pw.Text('${section.totalLabel} · ${kg(section.total)} kg', style: _body),
     ],
-  ),
-  for (final day in report.productionDays.entries) ...[
-    pw.NewPage(freeSpace: 113),
-    _heading('${dbDateLabel(day.key)}  |  Production (kg)'),
-    _table(
-      report.productionColumns([
-        '${dayProgramHeaders.first}\n${dbDateLabel(day.key)}',
-        ...dayProgramHeaders.skip(1),
-      ]),
-      day.value.map((row) => report.productionColumns(dayProgramCells(row))),
-      report.productionColumns([
-        1.25,
-        1.65,
-        .82,
-        .7,
-        .6,
-        1.65,
-        .83,
-        .8,
-        .88,
-        .9,
-        .95,
-        .9,
-      ]),
-      numericFrom: 6,
-      subtotal: report.subtotalCells(day.key, day.value),
-    ),
-  ],
-  if (report.unproducedPrograms.isNotEmpty) ...[
-    pw.NewPage(freeSpace: 95),
-    _heading('Programs without recorded production (kg)'),
-    _table(
-      unproducedProgramHeaders,
-      report.unproducedPrograms.map(unproducedProgramCells),
-      [1, .8, .8, 2, 1, 1],
-      numericFrom: 4,
-    ),
   ],
   pw.NewPage(freeSpace: 64),
   pw.SizedBox(height: 13),
   _total(report.totalLabel, report.period),
-  pw.Padding(
-    padding: const pw.EdgeInsets.only(top: 8),
-    child: pw.Text(report.balanceLabel, style: _bold),
-  ),
 ];
 
 Future<Uint8List> buildReportPdf(ReportData report) async {
@@ -190,7 +149,7 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
     image.buffer.asUint8List(image.offsetInBytes, image.lengthInBytes),
   );
   final doc = pw.Document(
-    title: request.kind.title,
+    title: request.title,
     author: companyName,
     subject: report.reference,
     theme: pw.ThemeData.withFont(
@@ -198,26 +157,10 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
       bold: pw.Font.ttf(strong),
     ),
   );
-  final party =
-      request.partyName ??
-      (request.jobNumber == null
-          ? null
-          : report.programs.firstOrNull?['party']?.toString());
-  final filterLines = [
-    if (request.kind == ReportKind.range)
-      'From ${prettyDate(request.start!)}  ·  To ${prettyDate(request.end!)}'
-    else if (request.start != null)
-      prettyDate(request.start!),
-    if (request.shift != null) '${request.shift!.label} shift',
-    if (request.jobNumber != null) 'Job ${request.jobNumber}',
-    if (party != null) 'Party $party',
-    if (request.dia != null) 'DIA ${request.dia}',
-  ];
-
   doc.addPage(
     pw.MultiPage(
       // A data-derived ceiling guards against a layout error in debug builds.
-      maxPages: 8 + report.filteredEntries.length * 2 + report.programs.length,
+      maxPages: 8 + report.recordCount * 2 + report.sections.length * 2,
       pageFormat: reportFormat,
       margin: const pw.EdgeInsets.fromLTRB(34, 28, 34, 28),
       header: (_) => pw.Container(
@@ -242,16 +185,12 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
                   ),
                   pw.SizedBox(height: 2),
                   pw.Text(
-                    request.kind.title,
+                    request.title,
                     style: const pw.TextStyle(
                       color: PdfColors.white,
                       fontSize: 11,
                     ),
                   ),
-                  if (filterLines.isNotEmpty) ...[
-                    pw.SizedBox(height: 4),
-                    pw.Text(filterLines.join('  ·  '), style: _columnTitle),
-                  ],
                 ],
               ),
             ),
@@ -274,6 +213,11 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
         ],
       ),
       build: (_) => [
+        for (final filter in request.filterLines)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(bottom: 4),
+            child: pw.Text(filter, style: _body),
+          ),
         pw.Text(
           'Generated ${dbTimeLabel(report.generated.toIso8601String())}  |  ${report.reference}',
           style: _body,

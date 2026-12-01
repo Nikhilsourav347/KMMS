@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ukm/core/domain.dart';
 import 'package:ukm/core/auth.dart';
 import 'package:ukm/core/repository.dart';
+import 'package:ukm/core/widgets.dart';
 import 'package:ukm/features/machine_status/machines.dart';
 import 'package:ukm/features/profile/profile.dart';
 import 'package:ukm/features/program_schedule/schedule.dart';
@@ -49,7 +50,7 @@ class _MachineData implements MillData {
   @override
   final _MachineAuth auth;
   final records = <RowData>[];
-  final bookings = <int, Set<String>>{};
+  final legacyBookings = <int, Set<String>>{};
   final statusEvents = StreamController<MachineStatusUpdate?>.broadcast();
   Completer<List<RowData>>? nextRead;
   Completer<void>? nextWrite;
@@ -101,21 +102,57 @@ class _MachineData implements MillData {
     for (final machine in records)
       (
         machine: machine,
-        bookedDates: Set.of(bookings[machine['id']] ?? const <String>{}),
+        bookedDates: Set.of(legacyBookings[machine['id']] ?? const <String>{}),
       ),
   ];
   @override
   Future<void> scheduleMachine(int id, DateTime date) async {
-    (bookings[id] ??= {}).add(isoDate(date));
+    (legacyBookings[id] ??= {}).add(isoDate(date));
   }
 
   @override
   Future<void> cancelMachineSchedule(int id, DateTime date) async {
-    bookings[id]?.remove(isoDate(date));
+    legacyBookings[id]?.remove(isoDate(date));
   }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _BookingData extends _MachineData implements StaffOperations {
+  _BookingData(super.role) : super(machines: 1);
+  RowData? booking;
+  final writesWithVersions = <(String?, bool)>[];
+
+  @override
+  Future<List<RowData>> bookings(DateTime first, DateTime last) async => [
+    ?booking,
+  ];
+
+  @override
+  Future<void> saveBooking(
+    int machine,
+    DateTime start,
+    DateTime end,
+    String remarks, {
+    RowData? existing,
+    bool cancel = false,
+  }) async {
+    writesWithVersions.add((existing?['updated_at'] as String?, cancel));
+    booking = cancel
+        ? null
+        : {
+            'id': 'booking',
+            'machine_id': machine,
+            'start_date': isoDate(start),
+            'end_date': isoDate(end),
+            'remarks': remarks,
+            'updated_at': 'version-${writesWithVersions.length}',
+          };
+  }
+
+  @override
+  Future<List<RowData>> scheduleUpdates() async => [];
 }
 
 Future<void> _show(
@@ -137,6 +174,48 @@ Future<void> _show(
 }
 
 void main() {
+  for (final role in StaffRole.values) {
+    testWidgets(
+      '${role.label} creates, edits and cancels a multi-day booking',
+      (tester) async {
+        final store = _BookingData(role);
+        addTearDown(store.statusEvents.close);
+        await _show(tester, store, ScheduleScreen(role: role));
+        final today = indiaToday();
+        final tomorrow = DateTime(today.year, today.month, today.day + 1);
+        final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
+        await tester.tap(cell);
+        await tester.pumpAndSettle();
+        final toDate = find.byWidgetPredicate(
+          (widget) => widget is DateField && widget.label == 'To',
+        );
+        tester.widget<DateField>(toDate).onChanged!(tomorrow);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Schedule'));
+        await tester.pumpAndSettle();
+        expect(store.booking?['end_date'], isoDate(tomorrow));
+        await tester.tap(cell);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Updated booking');
+        await tester.tap(find.text('Save changes'));
+        await tester.pumpAndSettle();
+        expect(store.booking?['remarks'], 'Updated booking');
+        await tester.tap(cell);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel booking'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel booking'));
+        await tester.pumpAndSettle();
+        expect(store.booking, isNull);
+        expect(store.writesWithVersions, [
+          (null, false),
+          ('version-1', false),
+          ('version-2', true),
+        ]);
+        expect(find.text('Recent Schedule Updates'), findsOneWidget);
+      },
+    );
+  }
   for (final role in StaffRole.values) {
     testWidgets('${role.label} can request recovery from Change password', (
       tester,

@@ -70,9 +70,10 @@ enum Module {
   final String label;
 
   bool availableTo(StaffRole role) =>
-      role == StaffRole.manager || (this != jobs && this != production);
+      role == StaffRole.manager || this != production;
 
-  String titleFor(StaffRole role) => label;
+  String titleFor(StaffRole role) =>
+      this == jobs && role == StaffRole.admin ? 'Job Monitoring' : label;
 }
 
 class Staff {

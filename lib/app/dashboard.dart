@@ -4,12 +4,13 @@ import '../core/domain.dart';
 import '../features/profile/profile.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
-import '../features/authentication/authentication.dart';
 import '../features/job_entry/jobs.dart';
 import '../features/machine_status/machines.dart';
+import '../features/notifications/notifications.dart';
 import '../features/production_entry/production.dart';
 import '../features/program_schedule/schedule.dart';
 import '../features/reports/reports.dart';
+import 'admin_overview.dart';
 
 extension on Module {
   IconData get icon => switch (this) {
@@ -51,8 +52,9 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> {
   bool leaving = false;
 
-  List<Module> get modules =>
-      Module.values.where((m) => m.availableTo(widget.staff.role)).toList();
+  List<Module> get modules => Module.values
+      .where((m) => m != Module.profile && m.availableTo(widget.staff.role))
+      .toList();
 
   void navigate(Module? module) {
     if (module == null || !module.availableTo(widget.staff.role)) return;
@@ -66,6 +68,8 @@ class _DashboardState extends State<Dashboard> {
           module: module,
           role: widget.staff.role,
           logout: () => logout(onProfile: true),
+          theme: widget.theme,
+          onTheme: widget.onTheme,
         ),
       ),
     );
@@ -107,13 +111,12 @@ class _DashboardState extends State<Dashboard> {
             ],
           ),
           actions: [
-            ThemeMenu(mode: widget.theme, onChanged: widget.onTheme),
-            if (!wide)
-              IconButton(
-                tooltip: 'Sign out',
-                onPressed: leaving ? null : logout,
-                icon: const Icon(Icons.logout),
-              ),
+            const NotificationBell(),
+            IconButton(
+              tooltip: 'Profile',
+              onPressed: () => navigate(Module.profile),
+              icon: const Icon(Icons.person_outline),
+            ),
             const SizedBox(width: 8),
           ],
         ),
@@ -126,7 +129,6 @@ class _DashboardState extends State<Dashboard> {
                   modules: modules,
                   selected: null,
                   onNavigate: navigate,
-                  logout: leaving ? null : logout,
                 ),
               Expanded(
                 child: _Home(
@@ -149,13 +151,11 @@ class _Sidebar extends StatelessWidget {
     required this.modules,
     required this.selected,
     required this.onNavigate,
-    required this.logout,
   });
   final Staff staff;
   final List<Module> modules;
   final Module? selected;
   final ValueChanged<Module?> onNavigate;
-  final VoidCallback? logout;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -207,11 +207,6 @@ class _Sidebar extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(staff.role.label),
-            trailing: IconButton(
-              tooltip: 'Sign out',
-              onPressed: logout,
-              icon: const Icon(Icons.logout),
-            ),
           ),
         ],
       ),
@@ -306,6 +301,7 @@ class _Home extends StatelessWidget {
           ),
         ),
         MachineStatusCounts(date: indiaToday()),
+        if (staff.role == StaffRole.admin) const AdminOverview(),
         LayoutBuilder(
           builder: (context, bounds) {
             final columns = bounds.maxWidth >= 860
@@ -374,6 +370,7 @@ class _Home extends StatelessWidget {
             );
           },
         ),
+        if (staff.role == StaffRole.admin) const AdminActivity(),
       ],
     );
   }
@@ -417,22 +414,44 @@ class ModulePage extends StatelessWidget {
     required this.module,
     required this.role,
     required this.logout,
+    this.theme = ThemeMode.light,
+    this.onTheme,
+    this.openProfile,
   });
   final Module module;
   final StaffRole role;
   final Future<void> Function() logout;
+  final ThemeMode theme;
+  final ValueChanged<ThemeMode>? onTheme;
+  final VoidCallback? openProfile;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(module.label)),
+    appBar: AppBar(
+      title: Text(module.titleFor(role)),
+      actions: [
+        const NotificationBell(),
+        if (module != Module.profile && openProfile != null)
+          IconButton(
+            tooltip: 'Profile',
+            onPressed: openProfile,
+            icon: const Icon(Icons.person_outline),
+          ),
+        const SizedBox(width: 8),
+      ],
+    ),
     body: SafeArea(
       child: switch (module) {
         Module.machines => MachineScreen(role: role),
         Module.schedule => ScheduleScreen(role: role),
-        Module.jobs => const JobsScreen(),
+        Module.jobs => JobsScreen(readOnly: role == StaffRole.admin),
         Module.production => const ProductionScreen(),
         Module.reports => const ReportsScreen(),
-        Module.profile => ProfileScreen(logout: logout),
+        Module.profile => ProfileScreen(
+          logout: logout,
+          mode: theme,
+          onTheme: onTheme,
+        ),
       },
     ),
   );

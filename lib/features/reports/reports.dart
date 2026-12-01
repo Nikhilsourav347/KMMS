@@ -14,26 +14,59 @@ import '../../core/widgets.dart';
 import 'pdf_report.dart';
 import 'report_model.dart';
 
-final _partiesProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
-  ref.watch(revisionsProvider(Dataset.jobs).select((update) => update.value));
-  return ref.read(repositoryProvider).names('parties');
-});
-
 final _reportProvider = FutureProvider.autoDispose
     .family<ReportData, ReportRequest>((ref, filters) async {
       ref.watch(
         revisionsProvider(Dataset.production).select((update) => update.value),
       );
-      final result = await ref
-          .read(repositoryProvider)
-          .report(
-            start: filters.start,
-            end: filters.end,
-            shift: filters.shift,
-            jobId: filters.jobId,
-            partyId: filters.partyId,
-            dia: filters.dia,
-          );
+      ref.watch(
+        revisionsProvider(Dataset.jobs).select((update) => update.value),
+      );
+      final repository = ref.watch(repositoryProvider);
+      final operations = ref.watch(operationsProvider);
+      final machines = filters.byDia
+          ? ref.watch(registeredMachinesProvider).value ?? const <RowData>[]
+          : const <RowData>[];
+
+      final RowData result;
+      if (filters.kind == ReportKind.range && operations != null) {
+        result = await operations.rangeReport(
+          filters.start!,
+          filters.end!,
+          jobIds: filters.jobs.keys,
+          dias: filters.dias,
+        );
+      } else if (filters.kind == ReportKind.range && filters.jobs.isNotEmpty) {
+        final jobs = (await ref.watch(
+          jobsProvider.future,
+        )).where((job) => filters.jobs.containsKey(job['id'])).toList();
+        final programs = <RowData>[];
+        final days = <RowData>[];
+        final entries = <RowData>[];
+        const batchSize = 4;
+        for (var i = 0; i < jobs.length; i += batchSize) {
+          final reports = await Future.wait([
+            for (final job in jobs.skip(i).take(batchSize))
+              _rangeJobReport(repository, job, filters.end!),
+          ]);
+          for (final report in reports) {
+            programs.addAll(rows(report['programs']));
+            days.addAll(rows(report['days']));
+            entries.addAll(rows(report['entries']));
+          }
+        }
+        result = {'programs': programs, 'days': days, 'entries': entries};
+      } else {
+        result = await repository.report(
+          start: filters.start,
+          end: filters.end,
+          jobId: filters.kind == ReportKind.job
+              ? filters.jobs.keys.single
+              : null,
+          dia: filters.dias.length == 1 ? filters.dias.single : null,
+        );
+      }
+
       final generated = DateTime.now().toUtc();
       final suffix = Random.secure()
           .nextInt(0x1000000)
@@ -45,13 +78,38 @@ final _reportProvider = FutureProvider.autoDispose
         result,
         generated: generated,
         reference: 'UKM-${generated.millisecondsSinceEpoch}-$suffix',
+        machines: machines,
       );
     });
 
-class ReportsScreen extends ConsumerStatefulWidget {
-  const ReportsScreen({super.key});
-  @override
-  ConsumerState<ReportsScreen> createState() => _ReportsScreenState();
+Future<RowData> _rangeJobReport(
+  MillData repository,
+  RowData job,
+  DateTime end,
+) async {
+  final jobId = job['id'] as String;
+  // Query through the end date to include progress made before the selected range.
+  final (report, allPrograms) = await (
+    repository.report(end: end, jobId: jobId),
+    repository.programs(jobId),
+  ).wait;
+  final reported = rows(report['programs']);
+  final reportedIds = reported.map((program) => program['id']).toSet();
+
+  return {
+    ...report,
+    'programs': [
+      ...reported,
+      for (final program in allPrograms)
+        if (!reportedIds.contains(program['id']))
+          {
+            ...job,
+            ...program,
+            // This program has no production as of the selected end date.
+            'balance_kg': program['ordered_kg'],
+          },
+    ],
+  };
 }
 
 final _periodDiasProvider = FutureProvider.autoDispose
@@ -62,68 +120,78 @@ final _periodDiasProvider = FutureProvider.autoDispose
       return ref.watch(repositoryProvider).reportDias(period.$1, period.$2);
     });
 
-enum _ReportScope {
-  all('All Jobs and Parties'),
-  job('Filter by Job Number'),
-  party('Filter by Party Name');
+enum _RangeMode {
+  job('Job Number-wise'),
+  dia('DIA-wise');
 
-  const _ReportScope(this.label);
+  const _RangeMode(this.label);
   final String label;
 }
 
-const _noProduction = 'No production records found for the selected filters.';
+class ReportsScreen extends ConsumerStatefulWidget {
+  const ReportsScreen({super.key});
+
+  @override
+  ConsumerState<ReportsScreen> createState() => _ReportsScreenState();
+}
 
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   ReportKind kind = ReportKind.job;
-  _ReportScope scope = _ReportScope.all;
+  _RangeMode rangeMode = _RangeMode.job;
   DateTime start = indiaToday();
   DateTime end = indiaToday();
-  Shift shift = Shift.morning;
-  String? jobId, partyId, dia;
+  Shift? shift = Shift.morning;
+  String? jobId;
+  Set<String> selections = {};
+  bool showShiftBreakdown = false;
   ReportRequest? request;
-
-  void clearFilters() {
-    scope = _ReportScope.all;
-    jobId = null;
-    partyId = null;
-    dia = null;
-  }
 
   void update(VoidCallback change) => setState(() {
     change();
     request = null;
   });
 
-  void generate(ReportRequest filters) => setState(() => request = filters);
-
   @override
   Widget build(BuildContext context) {
     final range = kind == ReportKind.range;
     final jobReport = kind == ReportKind.job;
-    final useJob = jobReport || (range && scope == _ReportScope.job);
-    final useParty = range && scope == _ReportScope.party;
+    final useJobs = jobReport || (range && rangeMode == _RangeMode.job);
+    final useDias = range && rangeMode == _RangeMode.dia;
     final validDates = !range || !start.isAfter(end);
-    final jobs = useJob
+    final jobs = useJobs
         ? ref.watch(jobsProvider)
         : const AsyncData(<RowData>[]);
-    final parties = useParty
-        ? ref.watch(_partiesProvider)
-        : const AsyncData(<RowData>[]);
-    final rangeKey = (start, end);
-    final active = range
+    final jobChoices = {
+      for (final job in jobs.value ?? const <RowData>[])
+        if (!range ||
+            job['job_date'] == null ||
+            (job['job_date'] as String).compareTo(isoDate(end)) <= 0)
+          job['id'] as String: job['job_number'] as String,
+    };
+    final pickedJob = jobs.value
+        ?.where((job) => job['id'] == jobId)
+        .firstOrNull;
+    final period = (start, end);
+    final active = useDias
         ? ref.watch(activeDiasProvider)
         : const AsyncData(<String>[]);
-    final historical = range && validDates
-        ? ref.watch(_periodDiasProvider(rangeKey))
+    final historical = useDias && validDates
+        ? ref.watch(_periodDiasProvider(period))
         : const AsyncData(<String>[]);
-    final diaChoices = sortedDias([...?active.value, ...?historical.value]);
-    final pickedJob = jobs.value?.where((j) => j['id'] == jobId).firstOrNull;
-    final pickedParty = parties.value
-        ?.where((p) => p['id'] == partyId)
-        .firstOrNull;
+    final diaChoices = {
+      for (final dia in sortedDias([...?active.value, ...?historical.value]))
+        dia: dia,
+    };
+    final choices = useDias ? diaChoices : jobChoices;
+    final selected = selections.intersection(choices.keys.toSet());
     final filters = request;
     final provider = filters == null ? null : _reportProvider(filters);
     final snapshot = provider == null ? null : ref.watch(provider);
+    final canGenerate =
+        validDates &&
+        (!jobReport || pickedJob != null) &&
+        (!range || selected.isNotEmpty) &&
+        snapshot?.isLoading != true;
 
     return PageBody(
       children: [
@@ -144,12 +212,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       label: Text(option.label),
                       selected: kind == option,
                       onSelected: (_) {
-                        if (kind != option) {
-                          update(() {
-                            kind = option;
-                            clearFilters();
-                          });
-                        }
+                        if (kind == option) return;
+                        update(() {
+                          kind = option;
+                          rangeMode = _RangeMode.job;
+                          jobId = null;
+                          selections = {};
+                        });
                       },
                     ),
                 ],
@@ -162,7 +231,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     DateField(
-                      range ? 'From Date' : 'Production date',
+                      range ? 'From Date' : 'Production Date',
                       start,
                       (date) => update(() => start = date),
                       last: range ? null : indiaToday(),
@@ -174,17 +243,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         (date) => update(() => end = date),
                       ),
                     if (kind == ReportKind.shift)
-                      SegmentedButton<Shift>(
+                      SegmentedButton<Shift?>(
                         segments: [
                           for (final value in Shift.values)
                             ButtonSegment(
                               value: value,
                               label: Text(value.label),
                             ),
+                          const ButtonSegment(value: null, label: Text('Both')),
                         ],
                         selected: {shift},
                         onSelectionChanged: (value) =>
-                            update(() => shift = value.first),
+                            update(() => shift = value.single),
                       ),
                   ],
                 ),
@@ -198,34 +268,76 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    for (final value in _ReportScope.values)
+                    for (final mode in _RangeMode.values)
                       ChoiceChip(
-                        label: Text(value.label),
-                        selected: scope == value,
+                        label: Text(mode.label),
+                        selected: rangeMode == mode,
                         onSelected: (_) {
-                          if (scope != value) {
-                            update(() {
-                              scope = value;
-                              jobId = null;
-                              partyId = null;
-                            });
-                          }
+                          if (rangeMode == mode) return;
+                          update(() {
+                            rangeMode = mode;
+                            selections = {};
+                          });
                         },
                       ),
                   ],
                 ),
-              ],
-              if (useJob) ...[
                 const SizedBox(height: 10),
+                if (useJobs && (jobs.isLoading || jobs.hasError))
+                  loadView(
+                    jobs,
+                    (_) => const SizedBox.shrink(),
+                    () => ref.invalidate(jobsProvider),
+                  ),
+                if (useDias && (historical.hasError || active.hasError))
+                  Notice(
+                    'Some DIA options could not be loaded.',
+                    action: TextButton(
+                      onPressed: () {
+                        ref.invalidate(_periodDiasProvider(period));
+                        ref.invalidate(registeredMachinesProvider);
+                      },
+                      child: const Text('Retry'),
+                    ),
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.search, size: 19),
+                    label: Text(
+                      useDias ? 'Select DIA identifiers' : 'Select job numbers',
+                    ),
+                    onPressed: !validDates || choices.isEmpty
+                        ? null
+                        : () async {
+                            final result = await showDialog<Set<String>>(
+                              context: context,
+                              builder: (_) => _ReportSelectionsDialog(
+                                byDia: useDias,
+                                options: choices,
+                                selected: selected,
+                              ),
+                            );
+                            if (mounted && result != null) {
+                              update(() => selections = result);
+                            }
+                          },
+                  ),
+                ),
+                if (selected.isNotEmpty)
+                  Text(
+                    selected.map((key) => choices[key]!).join(', '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
+              if (jobReport) ...[
                 loadView(
                   jobs,
-                  (results) => SearchPicker(
+                  (_) => SearchPicker(
                     label: 'Select job number',
                     value: jobId,
-                    options: {
-                      for (final j in results)
-                        j['id'] as String: j['job_number'] as String,
-                    },
+                    options: jobChoices,
                     onChanged: (value) => update(() => jobId = value),
                   ),
                   () => ref.invalidate(jobsProvider),
@@ -236,91 +348,42 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     child: Text('Party · ${pickedJob['party']}'),
                   ),
               ],
-              if (useParty) ...[
-                const SizedBox(height: 10),
-                loadView(
-                  parties,
-                  (results) => SearchPicker(
-                    label: 'Select party name',
-                    value: partyId,
-                    options: {
-                      for (final p in results)
-                        p['id'] as String: p['name'] as String,
-                    },
-                    onChanged: (value) => update(() => partyId = value),
-                  ),
-                  () => ref.invalidate(_partiesProvider),
-                ),
-              ],
-              if (range) ...[
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 300),
-                    child: SearchPicker(
-                      label: 'Filter by DIA',
-                      value: dia ?? '',
-                      options: {
-                        '': 'All DIA',
-                        if (dia != null && !diaChoices.contains(dia))
-                          dia!: dia!,
-                        for (final value in diaChoices) value: value,
-                      },
-                      allowClear: false,
-                      onChanged: (value) =>
-                          update(() => dia = value == '' ? null : value),
-                    ),
-                  ),
-                ),
-                if (historical.hasError || active.hasError)
-                  Notice(
-                    'Some DIA options could not be loaded.',
-                    action: TextButton(
-                      onPressed: () {
-                        ref.invalidate(_periodDiasProvider(rangeKey));
-                        ref.invalidate(registeredMachinesProvider);
-                      },
-                      child: const Text('Retry'),
-                    ),
-                  ),
-              ],
-              const SizedBox(height: 13),
+              const SizedBox(height: 16),
+              Text(
+                'Report Display Options',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Show Day and Night Shift Breakdown'),
+                value: showShiftBreakdown,
+                onChanged: (value) =>
+                    update(() => showShiftBreakdown = value ?? false),
+              ),
               Align(
                 alignment: Alignment.centerRight,
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (range)
-                      TextButton(
-                        onPressed: () => update(clearFilters),
-                        child: const Text('Clear Filters'),
-                      ),
-                    FilledButton.icon(
-                      icon: const Icon(Icons.summarize_outlined),
-                      label: const Text('Generate Report'),
-                      onPressed:
-                          !validDates ||
-                              (jobReport && pickedJob == null) ||
-                              snapshot?.isLoading == true
-                          ? null
-                          : () => generate(
-                              ReportRequest(
-                                kind: kind,
-                                start: jobReport ? null : start,
-                                end: jobReport ? null : (range ? end : start),
-                                shift: kind == ReportKind.shift ? shift : null,
-                                jobId: pickedJob?['id'],
-                                jobNumber: pickedJob?['job_number'],
-                                partyId: pickedParty?['id'],
-                                partyName:
-                                    pickedParty?['name'] ?? pickedJob?['party'],
-                                dia: range ? dia : null,
-                              ),
-                            ),
-                    ),
-                  ],
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.summarize_outlined),
+                  label: const Text('Generate Report'),
+                  onPressed: !canGenerate
+                      ? null
+                      : () => setState(() {
+                          request = ReportRequest(
+                            kind: kind,
+                            start: jobReport ? null : start,
+                            end: jobReport ? null : (range ? end : start),
+                            shift: kind == ReportKind.shift ? shift : null,
+                            jobs: {
+                              if (jobReport) jobId!: jobChoices[jobId]!,
+                              if (range && useJobs)
+                                for (final key in selected)
+                                  key: jobChoices[key]!,
+                            },
+                            dias: useDias ? selected : const [],
+                            showShiftBreakdown: showShiftBreakdown,
+                          );
+                        }),
                 ),
               ),
             ],
@@ -337,6 +400,101 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 }
 
+class _ReportSelectionsDialog extends StatefulWidget {
+  const _ReportSelectionsDialog({
+    required this.byDia,
+    required this.options,
+    required this.selected,
+  });
+
+  final bool byDia;
+  final Map<String, String> options;
+  final Set<String> selected;
+
+  @override
+  State<_ReportSelectionsDialog> createState() =>
+      _ReportSelectionsDialogState();
+}
+
+class _ReportSelectionsDialogState extends State<_ReportSelectionsDialog> {
+  late final selected = {...widget.selected};
+  String query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final matching = widget.options.entries
+        .where((option) => option.value.toLowerCase().contains(query))
+        .toList();
+    return AlertDialog(
+      title: Text(
+        widget.byDia ? 'Select DIA identifiers' : 'Select job numbers',
+      ),
+      content: SizedBox(
+        width: 440,
+        height: 335,
+        child: Column(
+          children: [
+            TextField(
+              decoration: const InputDecoration(
+                labelText: 'Search',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onChanged: (value) =>
+                  setState(() => query = value.trim().toLowerCase()),
+            ),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: () =>
+                      setState(() => selected.addAll(widget.options.keys)),
+                  child: Text(widget.byDia ? 'Select All DIA' : 'Select All'),
+                ),
+                TextButton(
+                  onPressed: () => setState(selected.clear),
+                  child: const Text('Clear Selection'),
+                ),
+              ],
+            ),
+            Expanded(
+              child: matching.isEmpty
+                  ? const Center(child: Text('No matching records'))
+                  : ListView.builder(
+                      itemCount: matching.length,
+                      itemBuilder: (context, i) {
+                        final option = matching[i];
+                        return CheckboxListTile(
+                          title: Text(option.value),
+                          value: selected.contains(option.key),
+                          onChanged: (checked) => setState(() {
+                            if (checked == true) {
+                              selected.add(option.key);
+                            } else {
+                              selected.remove(option.key);
+                            }
+                          }),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, selected),
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
+const _noProduction = 'No production records found for the selected filters.';
+
 class _ReportResult extends StatelessWidget {
   const _ReportResult({required this.data});
   final ReportData data;
@@ -344,149 +502,42 @@ class _ReportResult extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!data.hasData) return const Notice(_noProduction);
-    final job = data.request.kind == ReportKind.job
-        ? data.programs.firstOrNull
-        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SectionTitle(
-                data.request.kind.title,
-                detail: data.request.filterLabel,
-                action: FilledButton.tonalIcon(
-                  icon: const Icon(Icons.picture_as_pdf_outlined),
-                  label: const Text('Generate PDF'),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => PdfReportScreen(report: data),
-                    ),
-                  ),
+          child: SectionTitle(
+            data.request.title,
+            detail: data.request.filterLines.join(' · '),
+            action: FilledButton.tonalIcon(
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: const Text('Generate PDF'),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => PdfReportScreen(report: data),
                 ),
               ),
-              if (job != null) ...[
-                const SizedBox(height: 9),
-                Text(
-                  'Job date ${dbDateLabel(job['job_date'])} · Yarn ${cellText(job['yarn'])}',
-                ),
-              ],
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 7,
-                runSpacing: 7,
-                children: [
-                  for (final (label, value) in data.productionSummary)
-                    ToneBadge('$label · $value', millBlue),
-                ],
-              ),
-            ],
+            ),
           ),
         ),
-        if (data.productionDays.isNotEmpty) ...[
+        for (final section in data.sections) ...[
           const SizedBox(height: 12),
           _ReportTable(
-            title: 'Date-wise production (kg)',
-            columns: ['Date', ...data.productionColumns(dayProgramHeaders)],
-            records: [
-              for (final day in data.productionDays.entries) ...[
-                for (final line in day.value)
-                  [
-                    dbDateLabel(day.key),
-                    ...data.productionColumns(dayProgramCells(line)),
-                  ],
-                [
-                  dbDateLabel(day.key),
-                  ...data.subtotalCells(day.key, day.value),
-                ],
-              ],
-            ],
-            numericFrom: 7,
-          ),
-        ],
-        if (data.programs.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          _ReportTable(
-            title: 'Production Quantities (kg)',
-            columns: const [
-              'Job',
-              'Party',
-              'DIA',
-              'Program',
-              'Loop',
-              'Specification',
-              'Ordered',
-              'Produced in report',
-              'Remaining balance',
-            ],
-            records: [
-              for (final row in data.programs)
-                [
-                  for (final field in [
-                    'job_number',
-                    'party',
-                    'dia',
-                    'position',
-                    'loop_length',
-                    'specification',
-                  ])
-                    cellText(row[field]),
-                  kg(grams(row['ordered_kg'])),
-                  kg(grams(row['period_kg'])),
-                  kg(grams(row['balance_kg'])),
-                ],
-            ],
-            numericFrom: 6,
-          ),
-        ],
-        if (data.filteredEntries.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          _ReportTable(
-            title: 'Production History',
-            columns: const [
-              'Date',
-              'Shift',
-              'Job',
-              'Party',
-              'DIA',
-              'Program',
-              'Loop',
-              'Specification',
-              'Production (kg)',
-            ],
-            records: [
-              for (final row in data.filteredEntries)
-                [
-                  dbDateLabel(row['production_date']),
-                  Shift.values.byName(row['shift']).label,
-                  for (final field in [
-                    'job_number',
-                    'party',
-                    'dia',
-                    'program_position',
-                    'loop_length',
-                    'specification',
-                  ])
-                    cellText(row[field]),
-                  kg(grams(row['quantity_kg'])),
-                ],
-            ],
-            numericFrom: 8,
+            key: ValueKey(section.title),
+            section: section,
+            columns: data.columns,
+            numericFrom: ReportData.identityHeaders.length,
+            showTotal:
+                data.sections.length > 1 ||
+                data.totalLabel != section.totalLabel,
           ),
         ],
         const SizedBox(height: 12),
         Panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${data.totalLabel} · ${kg(data.period)} kg',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              Text(data.balanceLabel),
-            ],
+          child: Text(
+            '${data.totalLabel} · ${kg(data.period)} kg',
+            style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
       ],
@@ -496,15 +547,19 @@ class _ReportResult extends StatelessWidget {
 
 class _ReportTable extends StatefulWidget {
   const _ReportTable({
-    required this.title,
+    super.key,
+    required this.section,
     required this.columns,
-    required this.records,
     required this.numericFrom,
+    required this.showTotal,
   });
-  final String title;
+  final ReportSection section;
   final List<String> columns;
-  final List<List<String>> records;
   final int numericFrom;
+  final bool showTotal;
+
+  List<List<String>> get records => section.records;
+
   @override
   State<_ReportTable> createState() => _ReportTableState();
 }
@@ -533,7 +588,9 @@ class _ReportTableState extends State<_ReportTable> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(widget.title, style: theme.textTheme.titleLarge),
+          Text(widget.section.title, style: theme.textTheme.titleLarge),
+          for (final (label, value) in widget.section.details)
+            Text('$label · $value'),
           const SizedBox(height: 10),
           Scrollbar(
             controller: scroll,
@@ -608,6 +665,12 @@ class _ReportTableState extends State<_ReportTable> {
                 ),
               ],
             ),
+          if (widget.records.isEmpty) const Text(_noProduction),
+          if (widget.showTotal)
+            Text(
+              '${widget.section.totalLabel} · ${kg(widget.section.total)} kg',
+              style: theme.textTheme.titleSmall,
+            ),
         ],
       ),
     );
@@ -668,7 +731,7 @@ class _PdfReportScreenState extends State<PdfReportScreen> {
               files: [XFile.fromData(file, mimeType: 'application/pdf')],
               fileNameOverrides: [name],
               sharePositionOrigin: bounds,
-              subject: widget.report.request.kind.title,
+              subject: widget.report.request.title,
             ),
           );
       }

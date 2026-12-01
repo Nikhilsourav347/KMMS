@@ -5,10 +5,18 @@ import '../../core/domain.dart';
 import '../../core/auth.dart';
 import '../../core/repository.dart';
 import '../../core/widgets.dart';
+import '../authentication/authentication.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
-  const ProfileScreen({super.key, required this.logout});
+  const ProfileScreen({
+    super.key,
+    required this.logout,
+    this.mode = ThemeMode.light,
+    this.onTheme,
+  });
   final Future<void> Function() logout;
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode>? onTheme;
 
   @override
   ConsumerState<ProfileScreen> createState() => _ProfileState();
@@ -180,6 +188,8 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
                     children: [
                       SizedBox(width: width, child: _identity(row)),
                       SizedBox(width: width, child: _account(row)),
+                      if (widget.onTheme != null)
+                        SizedBox(width: width, child: _appearance()),
                       if (admin) SizedBox(width: width, child: _staff()),
                     ],
                   );
@@ -244,7 +254,36 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
           ),
           child: const Text('Change password'),
         ),
+        OutlinedButton(
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (_) => ForgotPasswordDialog(
+              auth: repository.auth,
+              initialEmail: row['email'] as String,
+            ),
+          ),
+          child: const Text('Forgot current password'),
+        ),
         OutlinedButton(onPressed: widget.logout, child: const Text('Logout')),
+      ],
+    ),
+  ]);
+
+  Widget _appearance() => _block('Appearance', [
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final (mode, title) in [
+          (ThemeMode.light, 'Light Mode'),
+          (ThemeMode.dark, 'Dark Mode'),
+          (ThemeMode.system, 'System Default'),
+        ])
+          ChoiceChip(
+            label: Text(title),
+            selected: widget.mode == mode,
+            onSelected: (_) => widget.onTheme!(mode),
+          ),
       ],
     ),
   ]);

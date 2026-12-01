@@ -40,6 +40,7 @@ void main() {
     expect(Module.values.where((m) => m.availableTo(StaffRole.admin)), [
       Module.machines,
       Module.schedule,
+      Module.jobs,
       Module.reports,
       Module.profile,
     ]);
