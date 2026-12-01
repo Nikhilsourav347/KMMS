@@ -175,67 +175,73 @@ Future<void> _show(
 
 void main() {
   for (final role in StaffRole.values) {
-    testWidgets(
-      '${role.label} creates, edits and cancels a booking with the appropriate controls',
-      (tester) async {
-        final store = _BookingData(role);
-        addTearDown(store.statusEvents.close);
-        await _show(tester, store, ScheduleScreen(role: role));
-        final today = indiaToday();
-        final tomorrow = DateTime(today.year, today.month, today.day + 1);
-        var cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
-        final admin = role == StaffRole.admin;
-        await tester.tap(cell);
-        await tester.pumpAndSettle();
-        final toDate = find.byWidgetPredicate(
-          (widget) => widget is DateField && widget.label == 'To',
-        );
-        if (admin) {
-          expect(toDate, findsNothing);
-          expect(find.byType(TextField), findsNothing);
-          expect(find.textContaining(prettyDate(today)), findsOneWidget);
-        } else {
-          tester.widget<DateField>(toDate).onChanged!(tomorrow);
-          await tester.pumpAndSettle();
-        }
-        await tester.tap(find.text('Schedule'));
-        await tester.pumpAndSettle();
-        expect(store.booking?['end_date'], isoDate(admin ? today : tomorrow));
-        await tester.tap(cell);
-        await tester.pumpAndSettle();
-        if (admin) {
-          expect(find.byType(TextField), findsNothing);
-          final date = find.byWidgetPredicate(
-            (widget) => widget is DateField && widget.label == 'Date',
-          );
-          tester.widget<DateField>(date).onChanged!(tomorrow);
-          await tester.pumpAndSettle();
-          cell = find.byKey(ValueKey('schedule-1-${isoDate(tomorrow)}'));
-        } else {
-          await tester.enterText(find.byType(TextField), 'Updated booking');
-        }
-        await tester.tap(find.text('Save changes'));
-        await tester.pumpAndSettle();
-        expect(store.booking?['remarks'], admin ? '' : 'Updated booking');
-        expect(store.booking?['start_date'], isoDate(admin ? tomorrow : today));
-        await tester.tap(cell);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Cancel booking'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Cancel booking'));
-        await tester.pumpAndSettle();
-        expect(store.booking, isNull);
-        expect(store.writesWithVersions, [
-          (null, false),
-          ('version-1', false),
-          ('version-2', true),
-        ]);
-        expect(
-          find.text('Recent Schedule Updates'),
-          admin ? findsNothing : findsOneWidget,
-        );
-      },
-    );
+    testWidgets('${role.label} schedules and cancels a date using Yes or No', (
+      tester,
+    ) async {
+      final store = _BookingData(role);
+      addTearDown(store.statusEvents.close);
+      await _show(tester, store, ScheduleScreen(role: role));
+      final today = indiaToday();
+      final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
+      final schedule = find.text(
+        'Do you want to schedule this machine for the selected date?',
+      );
+      final cancel = find.text('Do you want to cancel this schedule?');
+
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      expect(schedule, findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(DateField), findsNothing);
+      await tester.tap(find.text('No'));
+      await tester.pumpAndSettle();
+      expect(store.writesWithVersions, isEmpty);
+      expect(
+        find.descendant(of: cell, matching: find.text('Available')),
+        findsOneWidget,
+      );
+
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(store.booking?['start_date'], isoDate(today));
+      expect(store.booking?['end_date'], isoDate(today));
+      expect(store.booking?['remarks'], '');
+      expect(
+        find.descendant(of: cell, matching: find.text('Scheduled')),
+        findsOneWidget,
+      );
+
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      expect(cancel, findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(DateField), findsNothing);
+      await tester.tap(find.text('No'));
+      await tester.pumpAndSettle();
+      expect(store.writesWithVersions, [(null, false)]);
+      expect(
+        find.descendant(of: cell, matching: find.text('Scheduled')),
+        findsOneWidget,
+      );
+
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      expect(cancel, findsOneWidget);
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(store.booking, isNull);
+      expect(store.writesWithVersions, [(null, false), ('version-1', true)]);
+      expect(
+        find.descendant(of: cell, matching: find.text('Available')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Recent Schedule Updates'),
+        role == StaffRole.admin ? findsNothing : findsOneWidget,
+      );
+    });
   }
   for (final role in StaffRole.values) {
     testWidgets('${role.label} can request recovery from Change password', (
@@ -430,7 +436,7 @@ void main() {
 
       await tester.tap(cell);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Cancel'));
+      await tester.tap(find.text('No'));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: cell, matching: find.text('Available')),
@@ -439,7 +445,7 @@ void main() {
 
       await tester.tap(cell);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Schedule'));
+      await tester.tap(find.text('Yes'));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: cell, matching: find.text('Scheduled')),
@@ -448,7 +454,7 @@ void main() {
 
       await tester.tap(cell);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Make available'));
+      await tester.tap(find.text('Yes'));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: cell, matching: find.text('Available')),

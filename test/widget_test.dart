@@ -497,6 +497,7 @@ void main() {
             ),
           );
           expect(find.text('Machine Operations'), findsOneWidget);
+          expect(find.text('Production Overview'), findsNothing);
           for (final module in Module.values) {
             if (module == Module.profile) continue;
             expect(
@@ -951,6 +952,33 @@ void main() {
       expect(preview.report.sections.single.records.single.last, '80');
       Navigator.of(tester.element(pdfScreen)).pop();
       await tester.pumpAndSettle();
+    });
+  }
+
+  for (final role in StaffRole.values) {
+    testWidgets('${role.label} opens the shared Reports screen', (
+      tester,
+    ) async {
+      final store = _ProductionFixture();
+      addTearDown(store.registryChanges.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: MaterialApp(
+            home: ModulePage(
+              module: Module.reports,
+              role: role,
+              logout: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ReportsScreen), findsOneWidget);
+      for (final kind in ReportKind.values) {
+        expect(find.text(kind.label), findsOneWidget);
+      }
+      expect(find.text('Show Day and Night Shift Breakdown'), findsOneWidget);
     });
   }
 }

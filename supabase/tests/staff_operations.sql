@@ -173,10 +173,41 @@ begin
     from public.ukm_events where category='schedule' and actor=admin and subject->>'id'=booking.id::text)
     is distinct from array['created','rescheduled','cancelled']
   then raise exception 'Manager activity permissions or cancellation notification failed.'; end if;
+
+  perform set_config('request.jwt.claim.sub',admin::text,true);
+  perform public.ukm_manage_booking(31009::smallint,null,null,today+7,today+10,'Keep existing notes',false);
+  select * into strict booking from public.schedules where machine_id=31009 and start_date=today+7;
+  perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+8,today+8,'',true);
+  if exists(select from public.schedules where machine_id=31009 and today+8 between start_date and end_date)
+    or not exists(select from public.schedules where id=booking.id
+      and start_date=today+7 and end_date=today+7 and remarks='Keep existing notes')
+    or not exists(select from public.schedules where machine_id=31009
+      and start_date=today+9 and end_date=today+10 and remarks='Keep existing notes'
+      and created_by=booking.created_by and created_at=booking.created_at)
+  then raise exception 'Cancelling a calendar cell changed another booked date or its details.'; end if;
+  perform set_config('request.jwt.claim.sub',manager::text,true);
+  if (select array_agg(action order by id) from public.ukm_events
+      where category='schedule' and subject->>'id'=booking.id::text)
+      is distinct from array['created','cancelled']
+    or not exists(select from public.ukm_events where category='schedule'
+      and subject->>'id'=booking.id::text and action='cancelled'
+      and subject->'previous'=jsonb_build_array(today+8,today+8))
+    or exists(select from public.ukm_events where category='schedule' and action='created'
+      and subject->'current'=jsonb_build_array(today+9,today+10) and actor=admin)
+  then raise exception 'A calendar cancellation did not send exactly one notification for the selected date.'; end if;
+
+  select * into strict manager_booking from public.schedules where machine_id=31009 and start_date=today+9;
+  perform public.ukm_manage_booking(31009::smallint,manager_booking.id,
+    manager_booking.updated_at,today+9,today+9,'',true);
+  if not exists(select from public.schedules where id=manager_booking.id and start_date=today+10
+    and end_date=today+10 and remarks='Keep existing notes')
+  then raise exception 'Manager cancellation did not preserve the next booked date.'; end if;
 end $$;
 reset role;
 do $$
 begin
+  if exists(select from public.ukm_calendar_day_split)
+  then raise exception 'The calendar cancellation left an active split marker.'; end if;
   if exists(select from public.ukm_events
     where actor in ('a0090000-0000-4000-8000-000000000001','a0090000-0000-4000-8000-000000000002')
       and not (subject ? 'legacy_009_fixture')

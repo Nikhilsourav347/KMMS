@@ -95,72 +95,39 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
     if (!_pending.add(id)) return;
     setState(() {});
     try {
-      final operations = ref.read(operationsProvider);
-      if (operations != null) {
-        final admin = widget.role == StaffRole.admin;
-        final _BookingChange? change;
-        if (admin && booking == null) {
-          final approved = await confirm(
-            context,
-            'Schedule this machine?',
-            '${machine['name']} · ${machineDiaLabel(machine)}\n${prettyDate(date)}',
-            action: 'Schedule',
-          );
-          change = approved
-              ? (start: date, end: date, remarks: '', cancel: false)
-              : null;
-        } else {
-          change = await showDialog<_BookingChange>(
-            context: context,
-            builder: (_) => _BookingDialog(
-              machine: machine,
-              date: date,
-              booking: booking,
-              simpleDates: admin,
-            ),
-          );
-        }
-        if (!mounted || change == null) return;
-        if (change.cancel) {
-          final confirmed = await confirm(
-            context,
-            'Cancel this booking?',
-            '${machine['name']} · ${prettyDate(change.start)} to ${prettyDate(change.end)}',
-            action: 'Cancel booking',
-          );
-          if (!mounted || !confirmed) return;
-        }
-        await operations.saveBooking(
-          id,
-          change.start,
-          change.end,
-          change.remarks,
-          existing: booking,
-          cancel: change.cancel,
-        );
-        if (mounted) {
-          ref.invalidate(_monthProvider(month));
-          notify(
-            context,
-            change.cancel ? 'Booking cancelled.' : 'Booking saved.',
-          );
-        }
-        return;
-      }
       final approved = await confirm(
         context,
-        booked ? 'Make this machine available?' : 'Schedule this machine?',
-        '${machine['name']} · ${prettyDate(date)}',
-        action: booked ? 'Make available' : 'Schedule',
+        booked
+            ? 'Do you want to cancel this schedule?'
+            : 'Do you want to schedule this machine for the selected date?',
+        '${machine['name']} · ${machineDiaLabel(machine)}\n${prettyDate(date)}',
+        action: 'Yes',
+        dismiss: 'No',
       );
       if (!mounted || !approved) return;
-      final repository = ref.read(repositoryProvider);
-      if (booked) {
-        await repository.cancelMachineSchedule(id, date);
+
+      final operations = ref.read(operationsProvider);
+      if (operations != null) {
+        await operations.saveBooking(
+          id,
+          date,
+          date,
+          '',
+          existing: booking,
+          cancel: booked,
+        );
       } else {
-        await repository.scheduleMachine(id, date);
+        final repository = ref.read(repositoryProvider);
+        if (booked) {
+          await repository.cancelMachineSchedule(id, date);
+        } else {
+          await repository.scheduleMachine(id, date);
+        }
       }
-      if (mounted) ref.invalidate(_monthProvider(month));
+      if (mounted) {
+        ref.invalidate(_monthProvider(month));
+        notify(context, booked ? 'Booking cancelled.' : 'Booking saved.');
+      }
     } catch (error) {
       if (mounted) notify(context, friendlyError(error));
     } finally {
@@ -366,10 +333,7 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
     final key = isoDate(date);
     final id = row.machine['id'] as int;
     final booked = managed ? booking != null : row.bookedDates.contains(key);
-    final enabled =
-        (managed || widget.role == StaffRole.manager) &&
-        !_pending.contains(id) &&
-        !date.isBefore(today);
+    final enabled = !_pending.contains(id) && !date.isBefore(today);
     final label = booked ? 'Scheduled' : 'Available';
     return _CalendarCell(
       width: _dayWidth,
@@ -391,130 +355,6 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
               ),
             )
           : ToneBadge(label, booked ? runningGreen : unconfirmedGrey),
-    );
-  }
-}
-
-typedef _BookingChange = ({
-  DateTime start,
-  DateTime end,
-  String remarks,
-  bool cancel,
-});
-
-class _BookingDialog extends StatefulWidget {
-  const _BookingDialog({
-    required this.machine,
-    required this.date,
-    required this.booking,
-    required this.simpleDates,
-  });
-
-  final RowData machine;
-  final DateTime date;
-  final RowData? booking;
-  final bool simpleDates;
-
-  @override
-  State<_BookingDialog> createState() => _BookingDialogState();
-}
-
-class _BookingDialogState extends State<_BookingDialog> {
-  late DateTime start = widget.booking == null
-      ? widget.date
-      : DateTime.parse(widget.booking!['start_date'] as String);
-  late DateTime end = widget.booking == null
-      ? widget.date
-      : DateTime.parse(widget.booking!['end_date'] as String);
-  late final savedRemarks = widget.booking?['remarks'] as String? ?? '';
-  late final remarks = widget.simpleDates
-      ? null
-      : TextEditingController(text: savedRemarks);
-  late final dateRange = !widget.simpleDates || start != end;
-
-  @override
-  void dispose() {
-    remarks?.dispose();
-    super.dispose();
-  }
-
-  void finish({bool cancel = false}) => Navigator.pop<_BookingChange>(context, (
-    start: start,
-    end: end,
-    remarks: remarks?.text.trim() ?? savedRemarks,
-    cancel: cancel,
-  ));
-
-  @override
-  Widget build(BuildContext context) {
-    final today = indiaToday();
-    final editing = widget.booking != null;
-    final noteController = remarks;
-    return AlertDialog(
-      title: Text(editing ? 'Edit booking' : 'Schedule machine'),
-      content: SingleChildScrollView(
-        child: SizedBox(
-          width: 380,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 12,
-            children: [
-              Text(
-                '${widget.machine['name']} · ${machineDiaLabel(widget.machine)}',
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  DateField(
-                    dateRange ? 'From' : 'Date',
-                    start,
-                    (date) => setState(() {
-                      start = date;
-                      if (!dateRange || end.isBefore(date)) end = date;
-                    }),
-                    first: start.isBefore(today) ? start : today,
-                  ),
-                  if (dateRange)
-                    DateField(
-                      'To',
-                      end,
-                      (date) => setState(() => end = date),
-                      first: start.isBefore(today) ? today : start,
-                    ),
-                ],
-              ),
-              if (noteController != null)
-                TextField(
-                  controller: noteController,
-                  maxLength: 360,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: 'Remarks'),
-                ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        if (editing)
-          TextButton(
-            onPressed: () {
-              final booking = widget.booking!;
-              start = DateTime.parse(booking['start_date'] as String);
-              end = DateTime.parse(booking['end_date'] as String);
-              finish(cancel: true);
-            },
-            child: const Text('Cancel booking'),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        FilledButton(
-          onPressed: finish,
-          child: Text(editing ? 'Save changes' : 'Schedule'),
-        ),
-      ],
     );
   }
 }

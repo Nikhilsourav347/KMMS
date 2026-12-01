@@ -10,7 +10,6 @@ import '../features/notifications/notifications.dart';
 import '../features/production_entry/production.dart';
 import '../features/program_schedule/schedule.dart';
 import '../features/reports/reports.dart';
-import 'admin_overview.dart';
 
 extension on Module {
   IconData get icon => switch (this) {
@@ -301,7 +300,6 @@ class _Home extends StatelessWidget {
           ),
         ),
         MachineStatusCounts(date: indiaToday()),
-        if (staff.role == StaffRole.admin) const AdminOverview(),
         LayoutBuilder(
           builder: (context, bounds) {
             final columns = bounds.maxWidth >= 860
