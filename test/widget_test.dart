@@ -15,6 +15,7 @@ import 'package:ukm/features/authentication/authentication.dart';
 import 'package:ukm/features/job_entry/jobs.dart';
 import 'package:ukm/features/notifications/notifications.dart';
 import 'package:ukm/features/production_entry/production.dart';
+import 'package:ukm/features/reports/pdf_report_layout.dart';
 import 'package:ukm/features/reports/reports.dart';
 import 'package:ukm/features/reports/report_model.dart';
 
@@ -73,6 +74,7 @@ class _ProductionFixture implements MillData {
       'job_id': 'test',
       'job_number': 'QA-024',
       'party': 'Fixture party',
+      'yarn': 'Test cotton',
       'dia': '30A',
       'position': 1,
       'loop_length': 2.65,
@@ -821,9 +823,12 @@ void main() {
         );
         expect(
           find.text('No production records found for the selected filters.'),
-          findsOneWidget,
+          byDia ? findsNWidgets(2) : findsOneWidget,
         );
-        expect(find.text('Generate PDF'), findsNothing);
+        expect(
+          find.text('Generate PDF'),
+          byDia ? findsOneWidget : findsNothing,
+        );
 
         final from = find.byWidgetPredicate(
           (widget) => widget is DateField && widget.label == 'From Date',
@@ -912,11 +917,17 @@ void main() {
         await tester.tap(generate);
         await tester.pumpAndSettle();
       }
-      expect(find.text('Production Quantity (kg)'), findsOneWidget);
+      expect(find.text('Total Production (kg)'), findsOneWidget);
+      expect(find.text('Ordered Quantity (kg)'), findsOneWidget);
+      expect(find.text('Yarn Details'), findsOneWidget);
+      expect(find.text('Loop Length'), findsOneWidget);
       expect(find.text('Cumulative Production (kg)'), findsOneWidget);
       expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
-      expect(find.text('Day Shift (kg)'), findsNothing);
-      expect(find.text('Night Shift (kg)'), findsNothing);
+      expect(
+        find.text('Day Shift Production (kg)'),
+        kind == ReportKind.shift ? findsNothing : findsOneWidget,
+      );
+      expect(find.text('Night Shift Production (kg)'), findsOneWidget);
       expect(find.text('PDF preview'), findsNothing);
       expect(export, findsOneWidget);
 
@@ -925,16 +936,15 @@ void main() {
         await tester.tap(checkbox);
         await tester.pumpAndSettle();
         expect(export, findsNothing);
-        expect(find.text('Production Quantity (kg)'), findsNothing);
+        expect(find.text('Total Production (kg)'), findsNothing);
         await tester.ensureVisible(generate);
         await tester.tap(generate);
         await tester.pumpAndSettle();
-        expect(find.text('Day Shift (kg)'), findsOneWidget);
-        expect(find.text('Night Shift (kg)'), findsOneWidget);
+        expect(find.text('Day Shift Production (kg)'), findsOneWidget);
+        expect(find.text('Night Shift Production (kg)'), findsOneWidget);
         expect(find.text('Total Production (kg)'), findsOneWidget);
         expect(find.text('Cumulative Production (kg)'), findsOneWidget);
         expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
-        expect(find.text('Production Quantity (kg)'), findsNothing);
       }
 
       await tester.ensureVisible(export);
@@ -950,6 +960,12 @@ void main() {
         kind == ReportKind.shift ? Shift.night : null,
       );
       expect(preview.report.sections.single.records.single.last, '80');
+      expect(
+        PdfReportLayout(
+          preview.report,
+        ).columns.contains('Cumulative Production (kg)'),
+        kind != ReportKind.shift,
+      );
       Navigator.of(tester.element(pdfScreen)).pop();
       await tester.pumpAndSettle();
     });

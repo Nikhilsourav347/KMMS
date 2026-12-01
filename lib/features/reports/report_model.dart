@@ -77,6 +77,38 @@ class ReportSection {
   final int total;
 }
 
+class ReportLine {
+  const ReportLine(
+    this.data, {
+    required this.day,
+    required this.night,
+    required this.cumulative,
+    required this.yarn,
+  });
+
+  final RowData data;
+  final int day, night, cumulative;
+  final String yarn;
+
+  String get date => data['production_date'] as String;
+  String get dia => cellText(data['dia']);
+  int get ordered => grams(data['ordered_kg']);
+  int get quantity => day + night;
+  int get balance => ordered - cumulative;
+
+  List<String> get identityCells => [
+    dbDateLabel(date),
+    for (final key in [
+      'job_number',
+      'party',
+      'dia',
+      'program_position',
+      'specification',
+    ])
+      cellText(data[key]),
+  ];
+}
+
 class ReportData {
   ReportData(
     this.request,
@@ -102,59 +134,30 @@ class ReportData {
     'Design',
   ];
 
+  bool get showDay => request.shift != Shift.night;
+  bool get showNight => request.shift != Shift.morning;
+
   List<String> get columns => [
     ...identityHeaders,
-    if (request.showShiftBreakdown) ...[
-      'Day Shift (kg)',
-      'Night Shift (kg)',
-      'Total Production (kg)',
-    ] else
-      'Production Quantity (kg)',
+    'Yarn Details',
+    'Loop Length',
+    'Ordered Quantity (kg)',
+    if (showDay) 'Day Shift Production (kg)',
+    if (showNight) 'Night Shift Production (kg)',
+    'Total Production (kg)',
     'Cumulative Production (kg)',
     'Remaining Balance Quantity (kg)',
     if (request.byDia) 'DIA Period Cumulative (kg)',
   ];
 
-  late final _start = request.start == null ? null : isoDate(request.start!);
-  late final _end = request.end == null ? null : isoDate(request.end!);
-
-  late final _recordedShifts = {
-    for (final entry in _entries)
-      (entry['program_id'], entry['production_date'], entry['shift']),
-  };
-
-  late final _periodDays =
-      _days.where((row) {
-        final date = row['production_date'] as String;
-        final start = _start;
-        final end = _end;
-        return (start == null || date.compareTo(start) >= 0) &&
-            (end == null || date.compareTo(end) <= 0) &&
-            (request.jobs.isEmpty || request.jobs.containsKey(row['job_id'])) &&
-            (!request.byDia || request.dias.contains(row['dia'].toString()));
-      }).toList()..sort((a, b) {
-        for (final field in ['production_date', 'party', 'job_number']) {
-          final order = cellText(a[field]).compareTo(cellText(b[field]));
-          if (order != 0) return order;
-        }
-        final position = (a['program_position'] as num? ?? 0).compareTo(
-          b['program_position'] as num? ?? 0,
-        );
-        return position != 0
-            ? position
-            : cellText(a['program_id']).compareTo(cellText(b['program_id']));
-      });
-
+  late final List<ReportLine> production = _production();
   late final sections = _sections();
 
-  bool get hasData => sections.any(
-    (section) =>
-        section.records.isNotEmpty ||
-        (request.jobs.isNotEmpty && section.details.isNotEmpty),
-  );
-  int get period => sections.fold(0, (sum, section) => sum + section.total);
-  int get recordCount =>
-      sections.fold(0, (sum, section) => sum + section.records.length);
+  bool get canExport =>
+      request.byDia ||
+      production.isNotEmpty ||
+      (request.jobs.isNotEmpty && _programs.isNotEmpty);
+  int get period => production.fold(0, (sum, line) => sum + line.quantity);
 
   String get totalLabel => switch (request.kind) {
     ReportKind.job => 'Total production for selected job',
@@ -166,15 +169,85 @@ class ReportData {
     ReportKind.range => 'Total production for selected date range',
   };
 
+  Iterable<RowData> jobPrograms(String jobId) =>
+      _programs.where((program) => program['job_id'] == jobId);
+
+  Iterable<ReportLine> jobProduction(String jobId) =>
+      production.where((line) => line.data['job_id'] == jobId);
+
+  List<ReportLine> _production() {
+    final start = request.start == null ? null : isoDate(request.start!);
+    final end = request.end == null ? null : isoDate(request.end!);
+    final selectedDias = request.dias.toSet();
+    final yarnByProgram = {
+      for (final entry in _entries) entry['program_id']: entry['yarn'],
+      for (final program in _programs) program['id']: program['yarn'],
+    };
+    final shift = request.shift;
+    final recorded = shift == null
+        ? const <(Object?, Object?)>{}
+        : {
+            for (final entry in _entries)
+              if (entry['shift'] == shift.name)
+                (entry['program_id'], entry['production_date']),
+          };
+    final days =
+        _days.where((row) {
+          final date = row['production_date'] as String;
+          return (start == null || date.compareTo(start) >= 0) &&
+              (end == null || date.compareTo(end) <= 0) &&
+              (request.jobs.isEmpty ||
+                  request.jobs.containsKey(row['job_id'])) &&
+              (selectedDias.isEmpty ||
+                  selectedDias.contains(row['dia'].toString()));
+        }).toList()..sort((a, b) {
+          for (final field in ['production_date', 'party', 'job_number']) {
+            final order = cellText(a[field]).compareTo(cellText(b[field]));
+            if (order != 0) return order;
+          }
+          final position = (a['program_position'] as num? ?? 0).compareTo(
+            b['program_position'] as num? ?? 0,
+          );
+          return position != 0
+              ? position
+              : cellText(a['program_id']).compareTo(cellText(b['program_id']));
+        });
+
+    final lines = <ReportLine>[];
+    for (final row in days) {
+      final day = showDay ? grams(row['morning_kg']) : 0;
+      final night = showNight ? grams(row['night_kg']) : 0;
+      if (shift != null &&
+          day + night == 0 &&
+          !recorded.contains((row['program_id'], row['production_date']))) {
+        continue;
+      }
+      // The RPC returns end-of-day history, so remove Night output for a Day report.
+      final cumulative =
+          grams(row['cumulative_kg']) -
+          (shift == Shift.morning ? grams(row['night_kg']) : 0);
+      lines.add(
+        ReportLine(
+          row,
+          day: day,
+          night: night,
+          cumulative: cumulative,
+          yarn: cellText(row['yarn'] ?? yarnByProgram[row['program_id']]),
+        ),
+      );
+    }
+    return lines;
+  }
+
   List<ReportSection> _sections() {
     if (request.jobs.isNotEmpty) {
       return [
         for (final job in request.jobs.entries)
           _section(
             'Job ${job.value}',
-            _periodDays.where((row) => row['job_id'] == job.key),
+            jobProduction(job.key),
             totalLabel: 'Job production total',
-            details: (total) => _jobDetails(job.key, total),
+            details: (total) => jobDetails(job.key, total),
           ),
       ];
     }
@@ -183,7 +256,7 @@ class ReportData {
         for (final dia in request.dias)
           _section(
             'DIA $dia',
-            _periodDays.where((row) => row['dia'].toString() == dia),
+            production.where((line) => line.dia == dia),
             totalLabel: 'DIA production total',
             details: (_) {
               final labels =
@@ -205,17 +278,12 @@ class ReportData {
       ];
     }
     return [
-      _section(
-        'Date-wise production (kg)',
-        _periodDays,
-        shift: request.shift,
-        totalLabel: totalLabel,
-      ),
+      _section('Date-wise production (kg)', production, totalLabel: totalLabel),
     ];
   }
 
-  List<(String, String)> _jobDetails(String jobId, int total) {
-    final programs = _programs.where((program) => program['job_id'] == jobId);
+  List<(String, String)> jobDetails(String jobId, int total) {
+    final programs = jobPrograms(jobId);
     final first = programs.firstOrNull;
     if (first == null) return const [];
     final ordered = programs.fold(
@@ -243,6 +311,10 @@ class ReportData {
             .toSet()
             .join(', '),
       ),
+      (
+        'Loop Length',
+        programs.map((row) => cellText(row['loop_length'])).toSet().join(', '),
+      ),
       ('Ordered Quantity', '${kg(ordered)} kg'),
       (
         end == null
@@ -266,48 +338,24 @@ class ReportData {
 
   ReportSection _section(
     String title,
-    Iterable<RowData> days, {
-    Shift? shift,
+    Iterable<ReportLine> lines, {
     required String totalLabel,
     List<(String, String)> Function(int)? details,
   }) {
     var total = 0;
     final records = <List<String>>[];
-    for (final row in days) {
-      final day = grams(row['morning_kg']);
-      final night = grams(row['night_kg']);
-      final quantity = switch (shift) {
-        Shift.morning => day,
-        Shift.night => night,
-        null => day + night,
-      };
-      if (shift != null &&
-          quantity == 0 &&
-          !_recordedShifts.contains((
-            row['program_id'],
-            row['production_date'],
-            shift.name,
-          ))) {
-        continue;
-      }
-      total += quantity;
-      // The RPC returns end-of-day history. Day ends before the same date's night shift.
-      final cumulative =
-          grams(row['cumulative_kg']) - (shift == Shift.morning ? night : 0);
+    for (final line in lines) {
+      total += line.quantity;
       records.add([
-        dbDateLabel(row['production_date']),
-        for (final key in [
-          'job_number',
-          'party',
-          'dia',
-          'program_position',
-          'specification',
-        ])
-          cellText(row[key]),
-        if (request.showShiftBreakdown) ...[kg(day), kg(night)],
-        kg(quantity),
-        kg(cumulative),
-        kg(grams(row['ordered_kg']) - cumulative),
+        ...line.identityCells,
+        line.yarn,
+        cellText(line.data['loop_length']),
+        kg(line.ordered),
+        if (showDay) kg(line.day),
+        if (showNight) kg(line.night),
+        kg(line.quantity),
+        kg(line.cumulative),
+        kg(line.balance),
         if (request.byDia) kg(total),
       ]);
     }

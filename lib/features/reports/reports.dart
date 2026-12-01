@@ -370,6 +370,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   title: const Text('Show Day and Night Shift Breakdown'),
+                  subtitle: const Text('Applies to the PDF.'),
                   value: showShiftBreakdown,
                   onChanged: (value) =>
                       update(() => showShiftBreakdown = value ?? false),
@@ -517,7 +518,7 @@ class _ReportResult extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!data.hasData) return const Notice(_noProduction);
+    if (!data.canExport) return const Notice(_noProduction);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -543,7 +544,7 @@ class _ReportResult extends StatelessWidget {
             key: ValueKey(section.title),
             section: section,
             columns: data.columns,
-            numericFrom: ReportData.identityHeaders.length,
+            numericFrom: ReportData.identityHeaders.length + 2,
             showTotal:
                 data.sections.length > 1 ||
                 data.totalLabel != section.totalLabel,

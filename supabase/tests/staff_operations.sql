@@ -14,7 +14,8 @@ insert into public.machines(id,name,number,dia) values
 
 insert into public.ukm_events(category,action,actor,actor_name,actor_role,subject) values
   ('schedule','created','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}'),
-  ('job','updated','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}');
+  ('job','updated','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}'),
+  ('job','deleted','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}');
 
 set local role authenticated;
 do $$
@@ -99,7 +100,7 @@ begin
   exception when insufficient_privilege then null;
   end;
   if exists(select from public.ukm_events where category='schedule' or subject ? 'legacy_009_fixture') then
-    raise exception 'Admin can access schedule or legacy job edit notifications.';
+    raise exception 'Admin can access excluded schedule, edit, or deletion notifications.';
   end if;
   select id into strict notification_id from public.ukm_events where category='job' and action='created'
     and subject->>'id'=job::text and jsonb_array_length(subject->'programs')=1;
@@ -161,7 +162,7 @@ begin
   perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+3,today+5,'Remarks only',false);
   select * into strict booking from public.schedules where id=booking.id;
   perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+3,today+5,'Remarks only',true);
-  if not exists(select from public.ukm_events where category='job' and action='deleted' and subject->>'id'=empty_job::text)
+  if exists(select from public.ukm_events where category='job' and action='deleted')
     or not exists(select from jsonb_array_elements(public.ukm_recent_activity()) a
         where a->>'table'='production_entries' and a->>'action'='delete')
   then raise exception 'Staff actions were not recorded in events and audit activity.'; end if;
@@ -212,11 +213,11 @@ begin
     where actor in ('a0090000-0000-4000-8000-000000000001','a0090000-0000-4000-8000-000000000002')
       and not (subject ? 'legacy_009_fixture')
       and not (
-        (category='job' and actor_role='manager' and action in ('created','deleted'))
+        (category='job' and actor_role='manager' and action='created')
         or (category='schedule' and actor_role='admin' and action in ('created','rescheduled','cancelled'))
       )
   ) then raise exception 'An excluded action generated a stored notification.'; end if;
-  if (select count(*) from public.ukm_events where subject ? 'legacy_009_fixture')<>2
+  if (select count(*) from public.ukm_events where subject ? 'legacy_009_fixture')<>3
   then raise exception 'Legacy notification records were changed.'; end if;
 end $$;
 select 'Staff operations and authorization checks passed' as result;
