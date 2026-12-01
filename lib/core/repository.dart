@@ -11,7 +11,7 @@ final repositoryProvider = Provider<MillData>(
   (ref) => ref.watch(millDataProvider)!,
 );
 
-enum Dataset { machines, schedule, jobs, production, notifications, activity }
+enum Dataset { machines, schedule, jobs, production, notifications }
 
 final operationsProvider = Provider<StaffOperations?>((ref) {
   final repository = ref.watch(millDataProvider);
@@ -32,13 +32,6 @@ final scheduleUpdatesProvider = FutureProvider.autoDispose<List<RowData>>((
     revisionsProvider(Dataset.notifications).select((update) => update.value),
   );
   return ref.watch(operationsProvider)!.scheduleUpdates();
-});
-
-final activityProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
-  ref.watch(
-    revisionsProvider(Dataset.activity).select((update) => update.value),
-  );
-  return ref.watch(operationsProvider)!.recentActivity();
 });
 
 final revisionsProvider = StreamProvider.autoDispose.family<int, Dataset>(
@@ -93,7 +86,6 @@ abstract interface class StaffOperations {
   Future<RowData> inbox();
   Future<void> markRead({int? id, int? through});
   Future<List<RowData>> scheduleUpdates();
-  Future<List<RowData>> recentActivity();
 }
 
 abstract interface class MillData {

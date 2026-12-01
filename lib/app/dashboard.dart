@@ -370,7 +370,6 @@ class _Home extends StatelessWidget {
             );
           },
         ),
-        if (staff.role == StaffRole.admin) const AdminActivity(),
       ],
     );
   }

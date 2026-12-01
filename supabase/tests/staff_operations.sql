@@ -12,6 +12,10 @@ insert into auth.users(id,email,raw_app_meta_data) values
 insert into public.machines(id,name,number,dia) values
   (31009,'UKM Operations Test Machine 009','UKM-QA-009','30A-009');
 
+insert into public.ukm_events(category,action,actor,actor_name,actor_role,subject) values
+  ('schedule','created','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}'),
+  ('job','updated','a0090000-0000-4000-8000-000000000002','Operations Test Manager','manager','{"legacy_009_fixture":true}');
+
 set local role authenticated;
 do $$
 declare
@@ -20,7 +24,8 @@ declare
   other_admin uuid := 'a0090000-0000-4000-8000-000000000003';
   today date := (clock_timestamp() at time zone 'Asia/Kolkata')::date;
   job uuid; empty_job uuid; program uuid; entry uuid; version timestamptz;
-  booking public.schedules; notification_id bigint; result jsonb; disposition text;
+  booking public.schedules; manager_booking public.schedules;
+  notification_id bigint; result jsonb; disposition text;
   programs jsonb := '[{"dia":"30A-009","loop_length":"2.5","ordered_kg":"20.125","specification":"009 Jersey"}]';
 begin
   perform set_config('request.jwt.claim.sub',admin::text,true);
@@ -34,6 +39,9 @@ begin
   if not exists(select from public.ukm_events where category='schedule' and action='created'
     and actor=admin and subject->>'id'=booking.id::text) then
     raise exception 'Manager did not receive Admin booking event.';
+  end if;
+  if exists(select from public.ukm_events where subject ? 'legacy_009_fixture') then
+    raise exception 'Manager can read a legacy Manager notification.';
   end if;
   begin
     perform public.ukm_manage_booking(31009::smallint,null,null,today+2,today+3,'Conflict',false);
@@ -49,6 +57,11 @@ begin
     if sqlerrm<>'This booking changed in another session. Reload and try again.' then raise; end if;
   end;
   select * into strict booking from public.schedules where machine_id=31009;
+  perform public.ukm_manage_booking(31009::smallint,null,null,today+10,today+10,'',false);
+  select * into strict manager_booking from public.schedules
+    where machine_id=31009 and start_date=today+10;
+  perform public.ukm_manage_booking(31009::smallint,manager_booking.id,
+    manager_booking.updated_at,today+10,today+10,'',true);
   perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+2,today+4,'Moved',false);
 
   job := public.ukm_save_job(null,null,today,'UKM-QA-009-A','Operations QA Party','Cotton',programs);
@@ -60,6 +73,9 @@ begin
   end if;
 
   select id into strict program from public.job_programs where job_id=job;
+  select updated_at into strict version from public.jobs where id=job;
+  perform public.ukm_save_job(job,version,today,'UKM-QA-009-A','Operations QA Party',
+    'Edited cotton',jsonb_build_array((programs->0) || jsonb_build_object('id',program)));
   perform public.ukm_save_production(job,today-1,'morning',
     jsonb_build_array(jsonb_build_object('program_id',program,'quantity_kg',2.125)));
   perform public.ukm_save_production(job,today,'night',
@@ -82,8 +98,8 @@ begin
     raise exception 'Admin deleted a production record.';
   exception when insufficient_privilege then null;
   end;
-  if (select count(*) from public.ukm_events where category='schedule' and subject->>'id'=booking.id::text)<>2 then
-    raise exception 'Schedule conflict, stale edit or no-op emitted a notification.';
+  if exists(select from public.ukm_events where category='schedule' or subject ? 'legacy_009_fixture') then
+    raise exception 'Admin can access schedule or legacy job edit notifications.';
   end if;
   select id into strict notification_id from public.ukm_events where category='job' and action='created'
     and subject->>'id'=job::text and jsonb_array_length(subject->'programs')=1;
@@ -140,10 +156,12 @@ begin
   set constraints ukm_job_event immediate;
 
   perform set_config('request.jwt.claim.sub',admin::text,true);
-  perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+2,today+4,'Moved',true);
-  if (select count(*) from public.ukm_events where category='schedule' and subject->>'id'=booking.id::text)<>3
-    or not exists(select from public.ukm_events where category='job' and action='archived' and subject->>'id'=job::text)
-    or not exists(select from public.ukm_events where category='job' and action='deleted' and subject->>'id'=empty_job::text)
+  perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+3,today+5,'Moved by Admin',false);
+  select * into strict booking from public.schedules where id=booking.id;
+  perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+3,today+5,'Remarks only',false);
+  select * into strict booking from public.schedules where id=booking.id;
+  perform public.ukm_manage_booking(31009::smallint,booking.id,booking.updated_at,today+3,today+5,'Remarks only',true);
+  if not exists(select from public.ukm_events where category='job' and action='deleted' and subject->>'id'=empty_job::text)
     or not exists(select from jsonb_array_elements(public.ukm_recent_activity()) a
         where a->>'table'='production_entries' and a->>'action'='delete')
   then raise exception 'Staff actions were not recorded in events and audit activity.'; end if;
@@ -151,10 +169,24 @@ begin
   perform public.ukm_mark_read(null,(select max(id) from public.ukm_events));
   if (public.ukm_inbox()->>'unread')::int<>0 then raise exception 'Mark all did not clear unread notifications.'; end if;
   perform set_config('request.jwt.claim.sub',manager::text,true);
-  if public.ukm_recent_activity()<>'[]' or not exists(select from public.ukm_events
-    where category='schedule' and action='cancelled' and actor=admin and subject->>'id'=booking.id::text)
+  if public.ukm_recent_activity()<>'[]' or (select array_agg(action order by id)
+    from public.ukm_events where category='schedule' and actor=admin and subject->>'id'=booking.id::text)
+    is distinct from array['created','rescheduled','cancelled']
   then raise exception 'Manager activity permissions or cancellation notification failed.'; end if;
 end $$;
 reset role;
+do $$
+begin
+  if exists(select from public.ukm_events
+    where actor in ('a0090000-0000-4000-8000-000000000001','a0090000-0000-4000-8000-000000000002')
+      and not (subject ? 'legacy_009_fixture')
+      and not (
+        (category='job' and actor_role='manager' and action in ('created','deleted'))
+        or (category='schedule' and actor_role='admin' and action in ('created','rescheduled','cancelled'))
+      )
+  ) then raise exception 'An excluded action generated a stored notification.'; end if;
+  if (select count(*) from public.ukm_events where subject ? 'legacy_009_fixture')<>2
+  then raise exception 'Legacy notification records were changed.'; end if;
+end $$;
 select 'Staff operations and authorization checks passed' as result;
 rollback;

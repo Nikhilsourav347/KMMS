@@ -40,7 +40,6 @@ class _Inbox extends ConsumerStatefulWidget {
 }
 
 class _InboxState extends ConsumerState<_Inbox> {
-  String category = 'all';
   bool busy = false;
 
   Future<void> mark({int? id, int? through}) async {
@@ -60,9 +59,6 @@ class _InboxState extends ConsumerState<_Inbox> {
   Widget build(BuildContext context) {
     final result = ref.watch(inboxProvider);
     final events = rows(result.value?['events']);
-    final selected = events
-        .where((event) => category == 'all' || event['category'] == category)
-        .toList();
     return AlertDialog(
       title: const Text('Notifications'),
       content: SizedBox(
@@ -70,36 +66,16 @@ class _InboxState extends ConsumerState<_Inbox> {
         height: 440,
         child: Column(
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                for (final (value, title) in [
-                  ('all', 'All'),
-                  ('schedule', 'Schedule Updates'),
-                  if (events.any((event) => event['category'] == 'job'))
-                    ('job', 'Job Updates'),
-                ])
-                  ChoiceChip(
-                    label: Text(title),
-                    selected: category == value,
-                    onSelected: (_) => setState(() => category = value),
-                  ),
-              ],
-            ),
-            const Divider(),
             Expanded(
               child: loadView(
                 result,
-                (_) => selected.isEmpty
-                    ? const Center(
-                        child: Text('No notifications in this category.'),
-                      )
+                (_) => events.isEmpty
+                    ? const Center(child: Text('No notifications yet.'))
                     : ListView.separated(
-                        itemCount: selected.length,
+                        itemCount: events.length,
                         separatorBuilder: (_, _) => const Divider(),
                         itemBuilder: (context, index) {
-                          final event = selected[index];
+                          final event = events[index];
                           final read = event['is_read'] == true;
                           final job = event['category'] == 'job';
                           return EventTile(
@@ -184,8 +160,9 @@ class EventTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final subject = event['subject'] as RowData;
     final schedule = event['category'] == 'schedule';
-    final role = StaffRole.values.byName(event['actor_role'] as String).label;
     final action = event['action'] as String;
+    final scheduledDates = subject['current'] ?? subject['previous'];
+    final actor = cellText(event['actor_name']);
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
       leading: Icon(
@@ -201,18 +178,17 @@ class EventTile extends StatelessWidget {
         [
           if (schedule) ...[
             'Schedule $action',
-            if (subject['previous'] != null)
-              'Previous · ${_dates(subject['previous'])}',
-            if (subject['current'] != null)
-              'Scheduled · ${_dates(subject['current'])}',
-            if ((subject['remarks'] as String? ?? '').isNotEmpty)
-              subject['remarks'] as String,
+            if (scheduledDates != null) 'Scheduled · ${_dates(scheduledDates)}',
+            'Updated by $actor · Admin',
+            dbTimeLabel(event['recorded_at']),
           ] else ...[
-            '${subject['party']} · ${kg(grams(subject['ordered_kg']))} kg',
-            'DIA ${sortedDias(rows(subject['programs']).map((program) => cellText(program['dia']))).join(', ')}',
+            cellText(subject['party']),
+            action == 'created' ? 'Created by $actor' : 'Deleted by $actor',
+            dbTimeLabel(
+              (action == 'created' ? subject['created_at'] : null) ??
+                  event['recorded_at'],
+            ),
           ],
-          '${event['actor_name']} · $role',
-          dbTimeLabel(event['recorded_at']),
         ].join('\n'),
       ),
       onTap: onTap,

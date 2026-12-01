@@ -188,6 +188,7 @@ class _StaffFixture extends _ProductionFixture implements StaffOperations {
           'yarn': 'Cotton',
           'ordered_kg': 100,
           'job_date': '2026-11-25',
+          'created_at': '2026-11-25T01:00:00Z',
           'programs': <RowData>[],
         },
       },
@@ -255,6 +256,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Notifications · 1 unread'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('Created by Fixture Manager'), findsOneWidget);
+      expect(
+        find.textContaining(dbTimeLabel('2026-11-25T01:00:00Z')),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Job QA-024 created'));
       await tester.pumpAndSettle();
       expect(find.text('Job QA-024'), findsOneWidget);
@@ -835,56 +841,85 @@ void main() {
   }
 
   for (final kind in ReportKind.values) {
-    testWidgets(
-      '${kind.label} shows mandatory columns and regenerates after a display change',
-      (tester) async {
-        final store = _ProductionFixture()..reportHasData = true;
-        addTearDown(store.registryChanges.close);
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [millDataProvider.overrideWithValue(store)],
-            child: const MaterialApp(home: Scaffold(body: ReportsScreen())),
-          ),
+    testWidgets('${kind.label} generates with its allowed display options', (
+      tester,
+    ) async {
+      final store = _ProductionFixture()..reportHasData = true;
+      addTearDown(store.registryChanges.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: const MaterialApp(home: Scaffold(body: ReportsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(kind.label));
+      await tester.pumpAndSettle();
+      if (kind == ReportKind.job) {
+        await tester.tap(find.text('Select job number'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('QA-024'));
+        await tester.pumpAndSettle();
+      } else if (kind == ReportKind.shift) {
+        expect(find.text('Generate Report'), findsNothing);
+        expect(
+          find.text('No production records found for the selected filters.'),
+          findsOneWidget,
         );
+        await tester.tap(find.text('Night'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(kind.label));
+        expect(find.text('Generate PDF'), findsOneWidget);
+        await tester.tap(find.text('Both'));
         await tester.pumpAndSettle();
-        if (kind == ReportKind.job) {
-          await tester.tap(find.text('Select job number'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('QA-024'));
-          await tester.pumpAndSettle();
-        } else if (kind == ReportKind.shift) {
-          await tester.tap(find.text('Night'));
-          await tester.pumpAndSettle();
-        } else {
-          await tester.tap(find.text('Select job numbers'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('QA-024'));
-          await tester.tap(find.text('Apply'));
-          await tester.pumpAndSettle();
-        }
+        expect(find.textContaining('Both shifts'), findsOneWidget);
+        final date = find.byWidgetPredicate(
+          (widget) => widget is DateField && widget.label == 'Production Date',
+        );
+        final yesterday = indiaToday().subtract(const Duration(days: 1));
+        tester.widget<DateField>(date).onChanged!(yesterday);
+        await tester.pumpAndSettle();
+        expect(store.reportCalls.last.$1, yesterday);
+        await tester.tap(find.text('Night'));
+        await tester.pumpAndSettle();
+      } else {
+        await tester.tap(find.text('Select job numbers'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('QA-024'));
+        await tester.tap(find.text('Apply'));
+        await tester.pumpAndSettle();
+      }
 
-        final checkbox = find.widgetWithText(
-          CheckboxListTile,
-          'Show Day and Night Shift Breakdown',
-        );
-        final generate = find.text('Generate Report');
-        final export = find.text('Generate PDF');
-        expect(find.byType(CheckboxListTile), findsOneWidget);
-        expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
+      final checkbox = find.widgetWithText(
+        CheckboxListTile,
+        'Show Day and Night Shift Breakdown',
+      );
+      final generate = find.text('Generate Report');
+      final export = find.text('Generate PDF');
+      final job = kind == ReportKind.job;
+      expect(
+        find.text('Report Display Options'),
+        job ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.byType(CheckboxListTile),
+        job ? findsOneWidget : findsNothing,
+      );
+      if (job) expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
+      if (kind != ReportKind.shift) {
         expect(export, findsNothing);
         await tester.ensureVisible(generate);
         await tester.tap(generate);
         await tester.pumpAndSettle();
-        expect(find.text('Production Quantity (kg)'), findsOneWidget);
-        expect(find.text('Cumulative Production (kg)'), findsOneWidget);
-        expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
-        expect(find.text('Day Shift (kg)'), findsNothing);
-        expect(find.text('Night Shift (kg)'), findsNothing);
-        expect(find.text('PDF preview'), findsNothing);
-        expect(export, findsOneWidget);
+      }
+      expect(find.text('Production Quantity (kg)'), findsOneWidget);
+      expect(find.text('Cumulative Production (kg)'), findsOneWidget);
+      expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
+      expect(find.text('Day Shift (kg)'), findsNothing);
+      expect(find.text('Night Shift (kg)'), findsNothing);
+      expect(find.text('PDF preview'), findsNothing);
+      expect(export, findsOneWidget);
 
+      if (job) {
         await tester.ensureVisible(checkbox);
         await tester.tap(checkbox);
         await tester.pumpAndSettle();
@@ -899,24 +934,24 @@ void main() {
         expect(find.text('Cumulative Production (kg)'), findsOneWidget);
         expect(find.text('Remaining Balance Quantity (kg)'), findsOneWidget);
         expect(find.text('Production Quantity (kg)'), findsNothing);
+      }
 
-        await tester.ensureVisible(export);
-        await tester.tap(export);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        final pdfScreen = find.byType(PdfReportScreen);
-        final preview = tester.widget<PdfReportScreen>(pdfScreen);
-        expect(preview.report.period, 20000);
-        expect(preview.report.request.showShiftBreakdown, isTrue);
-        expect(
-          preview.report.request.shift,
-          kind == ReportKind.shift ? Shift.night : null,
-        );
-        expect(preview.report.sections.single.records.single.last, '80');
-        Navigator.of(tester.element(pdfScreen)).pop();
-        await tester.pumpAndSettle();
-      },
-    );
+      await tester.ensureVisible(export);
+      await tester.tap(export);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final pdfScreen = find.byType(PdfReportScreen);
+      final preview = tester.widget<PdfReportScreen>(pdfScreen);
+      expect(preview.report.period, 20000);
+      expect(preview.report.request.showShiftBreakdown, job);
+      expect(
+        preview.report.request.shift,
+        kind == ReportKind.shift ? Shift.night : null,
+      );
+      expect(preview.report.sections.single.records.single.last, '80');
+      Navigator.of(tester.element(pdfScreen)).pop();
+      await tester.pumpAndSettle();
+    });
   }
 }
 

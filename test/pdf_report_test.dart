@@ -58,7 +58,7 @@ void main() {
   );
 
   for (final kind in ReportKind.values) {
-    for (final breakdown in [false, true]) {
+    for (final breakdown in [false, if (kind == ReportKind.job) true]) {
       test('${kind.label} PDF renders with shift breakdown $breakdown', () async {
         final request = ReportRequest(
           kind: kind,
@@ -111,70 +111,33 @@ void main() {
     'Day, Night and Both use the correct shift quantities and historical balances',
     () {
       for (final shift in [Shift.morning, Shift.night, null]) {
-        for (final breakdown in [false, true]) {
-          final data = report(
-            ReportRequest(
-              kind: ReportKind.shift,
-              start: date,
-              end: date,
-              shift: shift,
-              showShiftBreakdown: breakdown,
-            ),
-            [
-              _day(date: '2026-11-24', day: 10, night: 0, cumulative: 10),
-              _day(),
-              _day(
-                date: '2026-11-26',
-                day: 100,
-                night: 0,
-                cumulative: '115.375',
-              ),
-            ],
-          );
-          List<String> amounts(ReportSection section) => section.records.single
-              .skip(ReportData.identityHeaders.length)
-              .toList();
-          if (shift == Shift.morning) {
-            expect(amounts(data.sections.single), [
-              if (breakdown) ...['2.125', '—'],
-              '2.125',
-              '12.125',
-              '37.875',
-            ]);
-            expect(data.period, 2125);
-          } else if (shift == Shift.night) {
-            expect(amounts(data.sections.single), [
-              if (breakdown) ...['—', '3.25'],
-              '3.25',
-              '15.375',
-              '34.625',
-            ]);
-            expect(data.period, 3250);
-          } else if (breakdown) {
-            expect(amounts(data.sections[0]), [
-              '2.125',
-              '—',
-              '2.125',
-              '12.125',
-              '37.875',
-            ]);
-            expect(amounts(data.sections[1]), [
-              '—',
-              '3.25',
-              '3.25',
-              '15.375',
-              '34.625',
-            ]);
-            expect(data.period, 5375);
-          } else {
-            expect(amounts(data.sections.single), [
-              '5.375',
-              '15.375',
-              '34.625',
-            ]);
-            expect(data.period, 5375);
-          }
-        }
+        final data = report(
+          ReportRequest(
+            kind: ReportKind.shift,
+            start: date,
+            end: date,
+            shift: shift,
+            showShiftBreakdown: true,
+          ),
+          [
+            _day(date: '2026-11-24', day: 10, night: 0, cumulative: 10),
+            _day(),
+            _day(date: '2026-11-26', day: 100, night: 0, cumulative: '115.375'),
+          ],
+        );
+        expect(data.request.showShiftBreakdown, isFalse);
+        final (values, total) = switch (shift) {
+          Shift.morning => (['2.125', '12.125', '37.875'], 2125),
+          Shift.night => (['3.25', '15.375', '34.625'], 3250),
+          null => (['5.375', '15.375', '34.625'], 5375),
+        };
+        expect(
+          data.sections.single.records.single.skip(
+            ReportData.identityHeaders.length,
+          ),
+          values,
+        );
+        expect(data.period, total);
       }
     },
   );
@@ -206,6 +169,7 @@ void main() {
         start: date,
         end: DateTime(2026, 11, 26),
         dias: ['30A', '28RIB'],
+        showShiftBreakdown: true,
       ),
       [
         _day(date: '2026-11-24', day: 10, night: 0, cumulative: 10),
@@ -217,6 +181,7 @@ void main() {
         _day(dia: '24', day: 10, night: 0, cumulative: 10),
       ],
     );
+    expect(data.request.showShiftBreakdown, isFalse);
     expect(data.sections.map((section) => section.title), [
       'DIA 28RIB',
       'DIA 30A',

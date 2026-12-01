@@ -260,12 +260,12 @@ class SupabaseMill implements MillData, StaffOperations {
       case 'machine_status' || 'machine_status_history':
         _machineStatusChanged();
       case 'machines':
-        _changed([Dataset.machines, Dataset.schedule, Dataset.activity]);
+        _changed([Dataset.machines, Dataset.schedule]);
         _machineStatusChanged();
       case 'schedules':
-        _changed([Dataset.schedule, Dataset.activity]);
+        _changed([Dataset.schedule]);
       case 'production_entries' || 'jobs':
-        _changed([Dataset.jobs, Dataset.production, Dataset.activity]);
+        _changed([Dataset.jobs, Dataset.production]);
       case 'job_programs' || 'parties' || 'specifications':
         _changed([Dataset.jobs, Dataset.production]);
       case 'ukm_events' || 'ukm_event_reads':
@@ -454,7 +454,7 @@ class SupabaseMill implements MillData, StaffOperations {
       'p_remarks': remarks,
       'p_cancel': cancel,
     },
-    [Dataset.schedule, Dataset.notifications, Dataset.activity],
+    [Dataset.schedule, Dataset.notifications],
   );
 
   @override
@@ -463,12 +463,7 @@ class SupabaseMill implements MillData, StaffOperations {
       'p_id': job['id'],
       'p_version': job['updated_at'],
     });
-    _changed([
-      Dataset.jobs,
-      Dataset.production,
-      Dataset.notifications,
-      Dataset.activity,
-    ]);
+    _changed([Dataset.jobs, Dataset.production, Dataset.notifications]);
     return result == 'archived';
   }
 
@@ -476,7 +471,7 @@ class SupabaseMill implements MillData, StaffOperations {
   Future<void> deleteProduction(RowData entry) => _mutate(
     'ukm_delete_production',
     {'p_id': entry['id'], 'p_version': entry['updated_at']},
-    [Dataset.jobs, Dataset.production, Dataset.activity],
+    [Dataset.jobs, Dataset.production],
   );
 
   @override
@@ -498,10 +493,6 @@ class SupabaseMill implements MillData, StaffOperations {
         .order('id', ascending: false)
         .limit(20),
   );
-
-  @override
-  Future<List<RowData>> recentActivity() async =>
-      rows(await _rpc('ukm_recent_activity'));
 
   @override
   Future<List<RowData>> names(String table) => _pages(

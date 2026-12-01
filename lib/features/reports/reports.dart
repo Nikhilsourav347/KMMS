@@ -148,13 +148,25 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   void update(VoidCallback change) => setState(() {
     change();
-    request = null;
+    if (kind == ReportKind.shift) {
+      final today = indiaToday();
+      if (start.isAfter(today)) start = today;
+      request = ReportRequest(
+        kind: kind,
+        start: start,
+        end: start,
+        shift: shift,
+      );
+    } else {
+      request = null;
+    }
   });
 
   @override
   Widget build(BuildContext context) {
     final range = kind == ReportKind.range;
     final jobReport = kind == ReportKind.job;
+    final shiftReport = kind == ReportKind.shift;
     final useJobs = jobReport || (range && rangeMode == _RangeMode.job);
     final useDias = range && rangeMode == _RangeMode.dia;
     final validDates = !range || !start.isAfter(end);
@@ -242,7 +254,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         end,
                         (date) => update(() => end = date),
                       ),
-                    if (kind == ReportKind.shift)
+                    if (shiftReport)
                       SegmentedButton<Shift?>(
                         segments: [
                           for (final value in Shift.values)
@@ -348,44 +360,48 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     child: Text('Party · ${pickedJob['party']}'),
                   ),
               ],
-              const SizedBox(height: 16),
-              Text(
-                'Report Display Options',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Show Day and Night Shift Breakdown'),
-                value: showShiftBreakdown,
-                onChanged: (value) =>
-                    update(() => showShiftBreakdown = value ?? false),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.summarize_outlined),
-                  label: const Text('Generate Report'),
-                  onPressed: !canGenerate
-                      ? null
-                      : () => setState(() {
-                          request = ReportRequest(
-                            kind: kind,
-                            start: jobReport ? null : start,
-                            end: jobReport ? null : (range ? end : start),
-                            shift: kind == ReportKind.shift ? shift : null,
-                            jobs: {
-                              if (jobReport) jobId!: jobChoices[jobId]!,
-                              if (range && useJobs)
-                                for (final key in selected)
-                                  key: jobChoices[key]!,
-                            },
-                            dias: useDias ? selected : const [],
-                            showShiftBreakdown: showShiftBreakdown,
-                          );
-                        }),
+              if (jobReport) ...[
+                const SizedBox(height: 16),
+                Text(
+                  'Report Display Options',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
-              ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('Show Day and Night Shift Breakdown'),
+                  value: showShiftBreakdown,
+                  onChanged: (value) =>
+                      update(() => showShiftBreakdown = value ?? false),
+                ),
+              ],
+              if (range) const SizedBox(height: 16),
+              if (!shiftReport)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.summarize_outlined),
+                    label: const Text('Generate Report'),
+                    onPressed: !canGenerate
+                        ? null
+                        : () => setState(() {
+                            request = ReportRequest(
+                              kind: kind,
+                              start: jobReport ? null : start,
+                              end: range ? end : null,
+                              jobs: {
+                                if (jobReport) jobId!: jobChoices[jobId]!,
+                                if (range && useJobs)
+                                  for (final key in selected)
+                                    key: jobChoices[key]!,
+                              },
+                              dias: useDias ? selected : const [],
+                              showShiftBreakdown:
+                                  jobReport && showShiftBreakdown,
+                            );
+                          }),
+                  ),
+                ),
             ],
           ),
         ),

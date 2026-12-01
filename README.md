@@ -9,7 +9,7 @@ Open the [GitHub Pages app](https://nikhilsourav347.github.io/KMMS/) in Safari o
 1. Sign in with the work account provided by your administrator. Select the login matching your staff role.
 2. In the Admin **Profile**, add staff accounts and register each machine with its machine number and DIA. Machine type and other specifications are optional.
 3. Sign out and use **Manager Login**. Use the ON/OFF cards for daily machine status. Admins and Managers can create, edit, and cancel bookings in **Machine Schedule**. A Night production entry uses the date its shift starts.
-4. Open **Reports** to generate a Job-wise, Date and Shift-wise, or Date Range report. Check cumulative production and remaining balance before generating the PDF. Enable **Show Day and Night Shift Breakdown** when you need separate shift quantities.
+4. Open **Reports** to generate a Job-wise, Date and Shift-wise, or Date Range report. Check cumulative production and remaining balance before generating the PDF. Enable **Show Day and Night Shift Breakdown** in Job-wise reports when you need separate shift quantities.
 5. Use the system back button or the page’s back arrow to return to the dashboard. Refreshing the browser verifies the stored Supabase session.
 
 Administrators can monitor jobs and production without editing either. Removing a machine with history archives its registration, preserves prior records, and frees up its machine number for a new registration.

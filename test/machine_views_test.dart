@@ -176,30 +176,48 @@ Future<void> _show(
 void main() {
   for (final role in StaffRole.values) {
     testWidgets(
-      '${role.label} creates, edits and cancels a multi-day booking',
+      '${role.label} creates, edits and cancels a booking with the appropriate controls',
       (tester) async {
         final store = _BookingData(role);
         addTearDown(store.statusEvents.close);
         await _show(tester, store, ScheduleScreen(role: role));
         final today = indiaToday();
         final tomorrow = DateTime(today.year, today.month, today.day + 1);
-        final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
+        var cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
+        final admin = role == StaffRole.admin;
         await tester.tap(cell);
         await tester.pumpAndSettle();
         final toDate = find.byWidgetPredicate(
           (widget) => widget is DateField && widget.label == 'To',
         );
-        tester.widget<DateField>(toDate).onChanged!(tomorrow);
-        await tester.pumpAndSettle();
+        if (admin) {
+          expect(toDate, findsNothing);
+          expect(find.byType(TextField), findsNothing);
+          expect(find.textContaining(prettyDate(today)), findsOneWidget);
+        } else {
+          tester.widget<DateField>(toDate).onChanged!(tomorrow);
+          await tester.pumpAndSettle();
+        }
         await tester.tap(find.text('Schedule'));
         await tester.pumpAndSettle();
-        expect(store.booking?['end_date'], isoDate(tomorrow));
+        expect(store.booking?['end_date'], isoDate(admin ? today : tomorrow));
         await tester.tap(cell);
         await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextField), 'Updated booking');
+        if (admin) {
+          expect(find.byType(TextField), findsNothing);
+          final date = find.byWidgetPredicate(
+            (widget) => widget is DateField && widget.label == 'Date',
+          );
+          tester.widget<DateField>(date).onChanged!(tomorrow);
+          await tester.pumpAndSettle();
+          cell = find.byKey(ValueKey('schedule-1-${isoDate(tomorrow)}'));
+        } else {
+          await tester.enterText(find.byType(TextField), 'Updated booking');
+        }
         await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
-        expect(store.booking?['remarks'], 'Updated booking');
+        expect(store.booking?['remarks'], admin ? '' : 'Updated booking');
+        expect(store.booking?['start_date'], isoDate(admin ? tomorrow : today));
         await tester.tap(cell);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Cancel booking'));
@@ -212,7 +230,10 @@ void main() {
           ('version-1', false),
           ('version-2', true),
         ]);
-        expect(find.text('Recent Schedule Updates'), findsOneWidget);
+        expect(
+          find.text('Recent Schedule Updates'),
+          admin ? findsNothing : findsOneWidget,
+        );
       },
     );
   }

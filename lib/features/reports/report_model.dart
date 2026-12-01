@@ -18,9 +18,10 @@ class ReportRequest {
     this.shift,
     Map<String, String> jobs = const {},
     Iterable<String> dias = const [],
-    this.showShiftBreakdown = false,
+    bool showShiftBreakdown = false,
   }) : jobs = Map.unmodifiable(jobs),
-       dias = List.unmodifiable(sortedDias(dias));
+       dias = List.unmodifiable(sortedDias(dias)),
+       showShiftBreakdown = kind == ReportKind.job && showShiftBreakdown;
 
   final ReportKind kind;
   final DateTime? start, end;
@@ -30,8 +31,6 @@ class ReportRequest {
   final bool showShiftBreakdown;
 
   bool get byDia => dias.isNotEmpty;
-  bool get splitShifts =>
-      kind == ReportKind.shift && shift == null && showShiftBreakdown;
   String get title => byDia ? 'DIA-wise Production Report' : kind.title;
 
   List<String> get filterLines => [
@@ -205,17 +204,6 @@ class ReportData {
           ),
       ];
     }
-    if (request.splitShifts) {
-      return [
-        for (final shift in Shift.values)
-          _section(
-            '${shift.label} Shift Production',
-            _periodDays,
-            shift: shift,
-            totalLabel: 'Total ${shift.label} Shift Production',
-          ),
-      ];
-    }
     return [
       _section(
         'Date-wise production (kg)',
@@ -316,10 +304,7 @@ class ReportData {
           'specification',
         ])
           cellText(row[key]),
-        if (request.showShiftBreakdown) ...[
-          shift == Shift.night ? cellText(null) : kg(day),
-          shift == Shift.morning ? cellText(null) : kg(night),
-        ],
+        if (request.showShiftBreakdown) ...[kg(day), kg(night)],
         kg(quantity),
         kg(cumulative),
         kg(grams(row['ordered_kg']) - cumulative),

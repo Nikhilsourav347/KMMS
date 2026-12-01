@@ -97,11 +97,29 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
     try {
       final operations = ref.read(operationsProvider);
       if (operations != null) {
-        final change = await showDialog<_BookingChange>(
-          context: context,
-          builder: (_) =>
-              _BookingDialog(machine: machine, date: date, booking: booking),
-        );
+        final admin = widget.role == StaffRole.admin;
+        final _BookingChange? change;
+        if (admin && booking == null) {
+          final approved = await confirm(
+            context,
+            'Schedule this machine?',
+            '${machine['name']} · ${machineDiaLabel(machine)}\n${prettyDate(date)}',
+            action: 'Schedule',
+          );
+          change = approved
+              ? (start: date, end: date, remarks: '', cancel: false)
+              : null;
+        } else {
+          change = await showDialog<_BookingChange>(
+            context: context,
+            builder: (_) => _BookingDialog(
+              machine: machine,
+              date: date,
+              booking: booking,
+              simpleDates: admin,
+            ),
+          );
+        }
         if (!mounted || change == null) return;
         if (change.cancel) {
           final confirmed = await confirm(
@@ -122,7 +140,6 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
         );
         if (mounted) {
           ref.invalidate(_monthProvider(month));
-          ref.invalidate(scheduleUpdatesProvider);
           notify(
             context,
             change.cancel ? 'Booking cancelled.' : 'Booking saved.',
@@ -203,7 +220,7 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
           _scrollToDayAfterLayout();
           return _calendar(rows, bookings);
         }, () => ref.invalidate(_monthProvider(month))),
-        const RecentScheduleUpdates(),
+        if (widget.role == StaffRole.manager) const RecentScheduleUpdates(),
       ],
     );
   }
@@ -390,11 +407,13 @@ class _BookingDialog extends StatefulWidget {
     required this.machine,
     required this.date,
     required this.booking,
+    required this.simpleDates,
   });
 
   final RowData machine;
   final DateTime date;
   final RowData? booking;
+  final bool simpleDates;
 
   @override
   State<_BookingDialog> createState() => _BookingDialogState();
@@ -407,20 +426,22 @@ class _BookingDialogState extends State<_BookingDialog> {
   late DateTime end = widget.booking == null
       ? widget.date
       : DateTime.parse(widget.booking!['end_date'] as String);
-  late final remarks = TextEditingController(
-    text: widget.booking?['remarks'] as String?,
-  );
+  late final savedRemarks = widget.booking?['remarks'] as String? ?? '';
+  late final remarks = widget.simpleDates
+      ? null
+      : TextEditingController(text: savedRemarks);
+  late final dateRange = !widget.simpleDates || start != end;
 
   @override
   void dispose() {
-    remarks.dispose();
+    remarks?.dispose();
     super.dispose();
   }
 
   void finish({bool cancel = false}) => Navigator.pop<_BookingChange>(context, (
     start: start,
     end: end,
-    remarks: remarks.text.trim(),
+    remarks: remarks?.text.trim() ?? savedRemarks,
     cancel: cancel,
   ));
 
@@ -428,6 +449,7 @@ class _BookingDialogState extends State<_BookingDialog> {
   Widget build(BuildContext context) {
     final today = indiaToday();
     final editing = widget.booking != null;
+    final noteController = remarks;
     return AlertDialog(
       title: Text(editing ? 'Edit booking' : 'Schedule machine'),
       content: SingleChildScrollView(
@@ -445,28 +467,30 @@ class _BookingDialogState extends State<_BookingDialog> {
                 runSpacing: 8,
                 children: [
                   DateField(
-                    'From',
+                    dateRange ? 'From' : 'Date',
                     start,
                     (date) => setState(() {
                       start = date;
-                      if (end.isBefore(date)) end = date;
+                      if (!dateRange || end.isBefore(date)) end = date;
                     }),
                     first: start.isBefore(today) ? start : today,
                   ),
-                  DateField(
-                    'To',
-                    end,
-                    (date) => setState(() => end = date),
-                    first: start.isBefore(today) ? today : start,
-                  ),
+                  if (dateRange)
+                    DateField(
+                      'To',
+                      end,
+                      (date) => setState(() => end = date),
+                      first: start.isBefore(today) ? today : start,
+                    ),
                 ],
               ),
-              TextField(
-                controller: remarks,
-                maxLength: 360,
-                maxLines: 2,
-                decoration: const InputDecoration(labelText: 'Remarks'),
-              ),
+              if (noteController != null)
+                TextField(
+                  controller: noteController,
+                  maxLength: 360,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Remarks'),
+                ),
             ],
           ),
         ),
