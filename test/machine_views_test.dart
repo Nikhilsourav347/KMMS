@@ -9,6 +9,7 @@ import 'package:ukm/core/auth.dart';
 import 'package:ukm/core/repository.dart';
 import 'package:ukm/core/widgets.dart';
 import 'package:ukm/features/machine_status/machines.dart';
+import 'package:ukm/features/notifications/notifications.dart';
 import 'package:ukm/features/profile/profile.dart';
 import 'package:ukm/features/program_schedule/schedule.dart';
 
@@ -390,6 +391,80 @@ void main() {
     expect(find.text('Stopped'), findsOneWidget);
     expect(turns(), 0);
     expect(repository.writes, 0);
+  });
+
+  testWidgets('manager applies the reset and ignores a stale ON event', (
+    tester,
+  ) async {
+    final repository = _MachineData(StaffRole.manager, machines: 1);
+    addTearDown(repository.statusEvents.close);
+    final machine = repository.records.single;
+    machine['running'] = true;
+    machine['status_revision'] = 1;
+    await _show(
+      tester,
+      repository,
+      const MachineScreen(role: StaffRole.manager),
+    );
+    final toggle = find.byType(CupertinoSwitch);
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+
+    machine['running'] = false;
+    machine['status_revision'] = 2;
+    repository.statusEvents.add((
+      id: 1,
+      date: isoDate(indiaToday()),
+      status: (running: false, revision: 2),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    expect(find.text('Running Machines · 0'), findsOneWidget);
+    expect(find.text('Stopped Machines · 1'), findsOneWidget);
+
+    repository.statusEvents.add((
+      id: 1,
+      date: isoDate(indiaToday()),
+      status: (running: true, revision: 1),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    expect(repository.writes, 0);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+    expect(repository.writes, 1);
+  });
+
+  testWidgets('reset notification shows the slot, count and names', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: EventTile(
+            event: {
+              'category': 'machine_status',
+              'reset_at': '2000-01-02T04:00:00+00:00',
+              'subject': {
+                'time_label': '9:30 AM',
+                'count': 2,
+                'machines': ['Machine 1', 'Machine 2'],
+              },
+            },
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.text('Automatic Machine Status Reset – 9:30 AM IST'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('2 running machines have been marked as Stopped.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Machine 1, Machine 2'), findsOneWidget);
   });
 
   testWidgets('admin respects reduced motion for running machines', (

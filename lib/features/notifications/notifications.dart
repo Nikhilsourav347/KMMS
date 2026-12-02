@@ -159,6 +159,29 @@ class EventTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subject = event['subject'] as RowData;
+    if (event['category'] == 'machine_status') {
+      final count = subject['count'] as int;
+      final machines = (subject['machines'] as List).join(', ');
+      final message = count == 1
+          ? '1 running machine has been marked as Stopped.'
+          : '$count running machines have been marked as Stopped.';
+      return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        leading: const Icon(Icons.power_settings_new),
+        title: Text(
+          'Automatic Machine Status Reset – ${subject['time_label']} IST',
+          style: unread ? const TextStyle(fontWeight: FontWeight.bold) : null,
+        ),
+        subtitle: Text(
+          [
+            message,
+            if (machines.isNotEmpty) machines,
+            prettyDate(indiaTime(DateTime.parse(event['reset_at'] as String))),
+          ].join('\n'),
+        ),
+        trailing: trailing,
+      );
+    }
     final schedule = event['category'] == 'schedule';
     final action = event['action'] as String;
     final scheduledDates = subject['current'] ?? subject['previous'];
