@@ -889,7 +889,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tapReportLabel(tester, 'Date Range');
+        await tapReportLabel(tester, ReportKind.range.label);
 
         final today = indiaToday();
         expect(find.text('Select job numbers'), findsNothing);
@@ -999,19 +999,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final headings = ReportKind.values.map(
-        (kind) => tester.widget<ChoiceChip>(
-          find.widgetWithText(ChoiceChip, kind.label),
-        ),
-      );
-      expect(
-        headings.map((chip) => chip.labelStyle?.fontWeight),
-        everyElement(FontWeight.w700),
-      );
-      expect(
-        headings.map((chip) => chip.labelStyle?.color).toSet(),
-        hasLength(3),
-      );
       final diaPicker = tester
           .widgetList<SearchPicker>(find.byType(SearchPicker))
           .first;
@@ -1045,7 +1032,21 @@ void main() {
       expect(dias, ['30A']);
       expect(find.text('Generate PDF'), findsOneWidget);
 
-      await tapReportLabel(tester, 'Date and Shift-wise');
+      final selectedDia = find.descendant(
+        of: find.byWidgetPredicate(
+          (widget) => widget is SearchPicker && widget.label == 'Select DIA',
+        ),
+        matching: find.text('30A'),
+      );
+      await tester.ensureVisible(selectedDia);
+      await tester.tap(selectedDia);
+      await tester.pumpAndSettle();
+      await tapReportLabel(tester, '28');
+      expect(find.text('ARCHIVED'), findsNothing);
+      expect(find.text('All Jobs'), findsOneWidget);
+      expect(find.text('Generate PDF'), findsNothing);
+
+      await tapReportLabel(tester, ReportKind.shift.label);
       expect(find.text('Select job number'), findsNothing);
       await setReportDate(tester, 'Production Date', yesterday);
       await tapReportLabel(tester, 'Night');
@@ -1171,15 +1172,11 @@ void main() {
 
       final checkbox = find.widgetWithText(
         CheckboxListTile,
-        'Show Day and Night Shift Breakdown',
+        'Show Day and Night Shift Breakdown in PDF',
       );
       final generate = find.text('Generate Report');
       final export = find.text('Generate PDF');
       final job = kind == ReportKind.job;
-      expect(
-        find.text('Report Display Options'),
-        job ? findsOneWidget : findsNothing,
-      );
       expect(
         find.byType(CheckboxListTile),
         job ? findsOneWidget : findsNothing,
@@ -1243,15 +1240,23 @@ void main() {
   }
 
   for (final role in StaffRole.values) {
-    testWidgets('${role.label} opens the shared Reports screen', (
+    testWidgets('${role.label} opens the shared responsive Reports cards', (
       tester,
     ) async {
       final store = _ProductionFixture();
       addTearDown(store.close);
+      final mobile = role == StaffRole.admin;
+      await tester.binding.setSurfaceSize(
+        mobile ? const Size(390, 844) : const Size(1280, 900),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         ProviderScope(
           overrides: [millDataProvider.overrideWithValue(store)],
           child: MaterialApp(
+            theme: millTheme(Brightness.light),
+            darkTheme: millTheme(Brightness.dark),
+            themeMode: mobile ? ThemeMode.light : ThemeMode.dark,
             home: ModulePage(
               module: Module.reports,
               role: role,
@@ -1262,10 +1267,67 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(ReportsScreen), findsOneWidget);
-      for (final kind in ReportKind.values) {
-        expect(find.text(kind.label), findsOneWidget);
+      final cards = [
+        for (final kind in ReportKind.values)
+          find.byKey(ValueKey('report-card-${kind.name}')),
+      ];
+      for (final (index, kind) in ReportKind.values.indexed) {
+        final card = tester.widget<Material>(cards[index]);
+        final heading = tester.widget<Text>(find.text(kind.label));
+        expect(heading.style?.fontWeight, FontWeight.w700);
+        if (mobile) {
+          expect(
+            heading.style?.color,
+            const [
+              Color(0xFF3568A8),
+              Color(0xFF167D78),
+              Color(0xFF5145A6),
+            ][index],
+          );
+          expect(
+            card.color,
+            const [
+              Color(0xFFEAF1FC),
+              Color(0xFFE7F4F1),
+              Color(0xFFEEEDF9),
+            ][index],
+          );
+        } else {
+          expect(card.color!.computeLuminance(), lessThan(.15));
+        }
+        expect(
+          (card.shape! as RoundedRectangleBorder).side.width,
+          index == 0 ? 2 : 1,
+        );
       }
-      expect(find.text('Show Day and Night Shift Breakdown'), findsOneWidget);
+      expect(find.text('Job history and production balance.'), findsOneWidget);
+      expect(find.text('Day and night shift production.'), findsOneWidget);
+      expect(find.text('Job-wise and DIA-wise production.'), findsOneWidget);
+      final positions = cards.map(tester.getTopLeft).toList();
+      if (mobile) {
+        expect(positions.map((point) => point.dx).toSet(), hasLength(1));
+        expect(positions[2].dy, greaterThan(positions[1].dy));
+      } else {
+        expect(positions.map((point) => point.dy).toSet(), hasLength(1));
+        expect(positions[2].dx, greaterThan(positions[1].dx));
+      }
+      expect(
+        find.text('Show Day and Night Shift Breakdown in PDF'),
+        findsOneWidget,
+      );
+      await tapReportLabel(tester, ReportKind.shift.label);
+      expect(
+        find.text('Show Day and Night Shift Breakdown in PDF'),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: cards[1],
+          matching: find.byIcon(Icons.check_circle),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     });
   }
 }

@@ -1,9 +1,9 @@
 import '../../core/domain.dart';
 
 enum ReportKind {
-  job('Job-wise', 'Job Production Report'),
-  shift('Date and Shift-wise', 'Shift Production Report'),
-  range('Date Range', 'Date Range Production Report');
+  job('Job-wise Report', 'Job Production Report'),
+  shift('Date & Shift-wise Report', 'Shift Production Report'),
+  range('Date Range Report', 'Date Range Production Report');
 
   const ReportKind(this.label, this.title);
   final String label;
@@ -45,10 +45,7 @@ class ReportRequest {
     if (kind == ReportKind.shift)
       shift == null ? 'Both shifts' : '${shift!.label} shift',
     jobs.isEmpty ? 'All Jobs' : 'Job numbers ${jobs.values.join(', ')}',
-    if (dias.isNotEmpty)
-      'Selected DIA ${dias.join(', ')}'
-    else if (byDia)
-      'All DIA',
+    if (dias.isNotEmpty) 'Selected DIA ${dias.join(', ')}' else 'All DIA',
   ];
 
   String get filename {
@@ -71,18 +68,16 @@ class ReportRequest {
 class ReportSection {
   const ReportSection({
     required this.title,
+    required this.jobId,
     this.details = const [],
-    this.jobId,
     required this.records,
-    required this.totalLabel,
     required this.total,
   });
 
   final String title;
-  final String? jobId;
+  final String jobId;
   final List<(String, String)> details;
   final List<List<String>> records;
-  final String totalLabel;
   final int total;
 }
 
@@ -161,14 +156,15 @@ class ReportData {
   ];
 
   late final List<ReportLine> production = _production();
-  late final sections = _sections();
-  late final Map<String, String> jobs = {
-    ...request.jobs,
-    for (final row in [..._programs, ..._jobs])
-      if (row['job_id'] case final String id)
-        if (request.jobs.isEmpty || request.jobs.containsKey(id))
-          id: cellText(row['job_number']),
+  late final List<ReportSection> sections = [
+    for (final jobId in jobs.keys)
+      for (final dia in jobDias(jobId)) _section(jobId, dia),
+  ];
+  late final Map<Object?, ReportLine> _latestProduction = {
+    for (final line in production) line.data['program_id']: line,
   };
+  late final Map<ReportLine, int> _diaCumulative = _buildDiaCumulative();
+  late final Map<String, String> jobs = _jobNumbers();
   late final Map<Object?, bool> _completed = {
     for (final job in _jobs) job['job_id']: job['completed'] == true,
   };
@@ -198,8 +194,16 @@ class ReportData {
     ReportKind.range => 'Total production for selected date range',
   };
 
-  Iterable<RowData> jobPrograms(String jobId) =>
-      _programs.where((program) => program['job_id'] == jobId);
+  bool _includesProgram(RowData program) =>
+      (request.jobs.isEmpty || request.jobs.containsKey(program['job_id'])) &&
+      (request.dias.isEmpty ||
+          request.dias.contains(cellText(program['dia']))) &&
+      (request.kind != ReportKind.shift ||
+          _latestProduction.containsKey(program['id']));
+
+  Iterable<RowData> jobPrograms(String jobId) => _programs.where(
+    (program) => program['job_id'] == jobId && _includesProgram(program),
+  );
 
   Iterable<ReportLine> jobProduction(String jobId) =>
       production.where((line) => line.data['job_id'] == jobId);
@@ -208,6 +212,35 @@ class ReportData {
     for (final program in jobPrograms(jobId)) cellText(program['dia']),
     for (final line in jobProduction(jobId)) line.dia,
   ]);
+
+  Map<String, String> _jobNumbers() {
+    final names = {
+      for (final row in _programs.where(_includesProgram))
+        row['job_id'] as String: cellText(row['job_number']),
+      for (final line in production)
+        line.data['job_id'] as String: cellText(line.data['job_number']),
+    };
+    return Map.fromEntries(
+      names.entries.toList()..sort((a, b) => a.value.compareTo(b.value)),
+    );
+  }
+
+  Map<ReportLine, int> _buildDiaCumulative() {
+    final totals = <String, int>{};
+    return {
+      for (final line in production)
+        line: totals.update(
+          line.dia,
+          (total) => total + line.quantity,
+          ifAbsent: () => line.quantity,
+        ),
+    };
+  }
+
+  int _balance(RowData program) => request.kind == ReportKind.shift
+      ? _latestProduction[program['id']]?.balance ??
+            grams(program['balance_kg'])
+      : grams(program['balance_kg']);
 
   List<ReportLine> _production() {
     final start = request.start == null ? null : isoDate(request.start!);
@@ -275,62 +308,11 @@ class ReportData {
     return lines;
   }
 
-  List<ReportSection> _sections() {
-    if (request.kind == ReportKind.job) {
-      return [
-        for (final jobId in jobs.keys)
-          for (final dia in jobDias(jobId))
-            _section(
-              'DIA $dia',
-              jobProduction(jobId).where((line) => line.dia == dia),
-              jobId: jobId,
-              totalLabel: 'DIA production total',
-            ),
-      ];
-    }
-    if (request.byDia) {
-      return [
-        for (final dia in dias)
-          _section(
-            'DIA $dia',
-            production.where((line) => line.dia == dia),
-            totalLabel: 'DIA production total',
-            details: (_) {
-              final labels =
-                  machines
-                      .where((machine) => machineDiaValue(machine) == dia)
-                      .map(
-                        (machine) =>
-                            cellText(machine['name'] ?? machine['number']),
-                      )
-                      .toSet()
-                      .toList()
-                    ..sort();
-              return [
-                if (labels.isNotEmpty)
-                  ('Registered machines', labels.join(', ')),
-              ];
-            },
-          ),
-      ];
-    }
-    if (request.kind == ReportKind.range) {
-      return [
-        for (final job in jobs.entries)
-          _section(
-            'Job ${job.value}',
-            jobProduction(job.key),
-            totalLabel: 'Job production total',
-            details: (total) => jobDetails(job.key, total),
-          ),
-      ];
-    }
-    return [
-      _section('Date-wise production (kg)', production, totalLabel: totalLabel),
-    ];
-  }
-
-  List<(String, String)> jobDetails(String jobId, int total) {
+  List<(String, String)> jobDetails(
+    String jobId,
+    int total, {
+    bool includeProductionTotals = true,
+  }) {
     final programs = jobPrograms(jobId);
     final first = programs.firstOrNull;
     if (first == null) return const [];
@@ -338,11 +320,9 @@ class ReportData {
       0,
       (sum, row) => sum + grams(row['ordered_kg']),
     );
-    final balance = programs.fold(
-      0,
-      (sum, row) => sum + grams(row['balance_kg']),
-    );
+    final balance = programs.fold(0, (sum, row) => sum + _balance(row));
     final end = request.end;
+    final shift = request.shift;
     return [
       ('Job Number', cellText(first['job_number'])),
       ('Job Entry Date', dbDateLabel(first['job_date'])),
@@ -361,43 +341,44 @@ class ReportData {
         programs.map((row) => cellText(row['loop_length'])).toSet().join(', '),
       ),
       ('Ordered Quantity', '${kg(ordered)} kg'),
-      (
-        end == null
-            ? 'Total Produced Quantity'
-            : 'Production in selected period',
-        '${kg(total)} kg',
-      ),
-      (
-        end == null ? 'Remaining Balance' : 'Balance as of ${prettyDate(end)}',
-        '${kg(balance)} kg',
-      ),
-      if (end != null)
-        (
-          'Cumulative Production as of ${prettyDate(end)}',
-          '${kg(ordered - balance)} kg',
-        ),
-      if (request.kind == ReportKind.job)
+      if (includeProductionTotals) ...[
         (
           end == null
-              ? 'Job Completion Status'
-              : 'Job Completion as of ${prettyDate(end)}',
-          (_completed[jobId] ?? programs.every((p) => p['completed'] == true))
-              ? 'Completed'
-              : 'Pending',
+              ? 'Total Produced Quantity'
+              : 'Production in selected period',
+          '${kg(total)} kg',
         ),
+        (
+          shift != null
+              ? 'Balance after ${shift.label} Shift'
+              : end == null
+              ? 'Remaining Balance'
+              : 'Balance as of ${prettyDate(end)}',
+          '${kg(balance)} kg',
+        ),
+        if (end != null)
+          (
+            shift == null
+                ? 'Cumulative Production as of ${prettyDate(end)}'
+                : 'Cumulative Production after ${shift.label} Shift',
+            '${kg(ordered - balance)} kg',
+          ),
+      ],
+      (
+        end == null
+            ? 'Job Completion Status'
+            : 'Job Completion as of ${prettyDate(end)}',
+        (_completed[jobId] ?? programs.every((p) => p['completed'] == true))
+            ? 'Completed'
+            : 'Pending',
+      ),
     ];
   }
 
-  ReportSection _section(
-    String title,
-    Iterable<ReportLine> lines, {
-    required String totalLabel,
-    String? jobId,
-    List<(String, String)> Function(int)? details,
-  }) {
+  ReportSection _section(String jobId, String dia) {
     var total = 0;
     final records = <List<String>>[];
-    for (final line in lines) {
+    for (final line in jobProduction(jobId).where((line) => line.dia == dia)) {
       total += line.quantity;
       records.add([
         ...line.identityCells,
@@ -409,15 +390,32 @@ class ReportData {
         kg(line.quantity),
         kg(line.cumulative),
         kg(line.balance),
-        if (request.byDia) kg(total),
+        if (request.byDia) kg(_diaCumulative[line]!),
       ]);
     }
+    final programs = jobPrograms(
+      jobId,
+    ).where((program) => cellText(program['dia']) == dia);
+    final labels = request.byDia
+        ? (machines
+              .where((machine) => machineDiaValue(machine) == dia)
+              .map((machine) => cellText(machine['name'] ?? machine['number']))
+              .toSet()
+              .toList()
+            ..sort())
+        : const <String>[];
     return ReportSection(
-      title: title,
+      title: 'DIA $dia',
       jobId: jobId,
-      details: details?.call(total) ?? const [],
+      details: [
+        if (labels.isNotEmpty) ('Registered machines', labels.join(', ')),
+        for (final program in programs)
+          (
+            'Program ${cellText(program['position'] ?? program['program_position'])} balance',
+            '${kg(_balance(program))} kg',
+          ),
+      ],
       records: records,
-      totalLabel: totalLabel,
       total: total,
     );
   }

@@ -222,13 +222,19 @@ void main() {
             ['Day Shift Production (kg)'],
             ['2.125'],
             '37.875',
-            [('Total Day Shift Production', 2125)],
+            [
+              ('Total Day Shift Production', 2125),
+              ('Overall Production', 2125),
+            ],
           ),
           Shift.night => (
             ['Night Shift Production (kg)'],
             ['3.25'],
             '34.625',
-            [('Total Night Shift Production', 3250)],
+            [
+              ('Total Night Shift Production', 3250),
+              ('Overall Production', 3250),
+            ],
           ),
           null => (
             [
@@ -245,8 +251,15 @@ void main() {
             ],
           ),
         };
-        expect(layout.columns.skip(6), [...headings, 'Remaining Balance (kg)']);
-        expect(layout.sections.single.tables.single.records.single.skip(6), [
+        expect(layout.columns.take(5), [
+          'Job Number',
+          'Party Name',
+          'DIA',
+          'Program',
+          'Design',
+        ]);
+        expect(layout.columns.skip(5), [...headings, 'Remaining Balance (kg)']);
+        expect(layout.sections.single.tables.single.records.single.skip(5), [
           ...cells,
           balance,
         ]);
@@ -290,7 +303,7 @@ void main() {
       expect(
         PdfReportLayout(
           data,
-        ).sections.single.tables.single.records.single.skip(6),
+        ).sections.single.tables.single.records.single.skip(5),
         ['0', '40'],
       );
       expect(data.production.single.cumulative, 10000);
@@ -372,11 +385,21 @@ void main() {
           'Remaining Balance Quantity (kg)',
         ]),
       );
+      expect(
+        data.sections.map(
+          (section) => (data.jobs[section.jobId], section.title),
+        ),
+        [
+          ('QA-001', 'DIA 28RIB'),
+          ('QA-001', 'DIA 30A'),
+          ('QA-002', 'DIA 28RIB'),
+        ],
+      );
       expect(data.sections.first.records.map((row) => row.last), [
         '5.375',
         '6.375',
-        '13.375',
       ]);
+      expect(data.sections.last.records.single.last, '13.375');
       await checkPdf(data);
     },
   );

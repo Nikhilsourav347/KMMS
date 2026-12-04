@@ -60,6 +60,14 @@ typedef _OptionFilters = ({
 // share the same options request across unrelated widget rebuilds.
 const _separator = '\u0000';
 
+Map<String, String> _jobOptions(RowData? data) => {
+  for (final row in rows(data?['jobs']))
+    row['id'] as String: cellText(row['job_number']),
+};
+
+List<String> _diaOptions(RowData? data) =>
+    sortedDias((data?['dias'] as List? ?? const []).cast<String>());
+
 final _optionsProvider = FutureProvider.autoDispose
     .family<RowData, _OptionFilters>((ref, filters) {
       ref.watch(
@@ -168,42 +176,39 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     diaChosen = true;
   }
 
-  Widget _reportKindChip(BuildContext context, ReportKind option) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final (accent, tint) = switch (option) {
-      ReportKind.job =>
-        dark
-            ? (const Color(0xFFAED0FF), const Color(0xFF243750))
-            : (const Color(0xFF27598E), const Color(0xFFE4EFFF)),
-      ReportKind.shift =>
-        dark
-            ? (const Color(0xFF9BE4CA), const Color(0xFF203E37))
-            : (const Color(0xFF22644F), const Color(0xFFE1F2EA)),
-      ReportKind.range =>
-        dark
-            ? (const Color(0xFFDDC8FF), const Color(0xFF3F3054))
-            : (const Color(0xFF5B3E87), const Color(0xFFF0E8FA)),
-    };
-    final selected = kind == option;
-    return ChoiceChip(
-      label: Text(option.label),
-      labelStyle: TextStyle(color: accent, fontWeight: FontWeight.w700),
-      selectedColor: tint,
-      checkmarkColor: accent,
-      side: BorderSide(color: accent.withValues(alpha: selected ? .8 : .35)),
-      selected: selected,
-      onSelected: (_) {
-        if (selected) return;
-        update(() {
-          kind = option;
-          rangeMode = _RangeMode.job;
-          jobDates = _JobDates.all;
-          start = end = null;
-          shift = null;
-          _resetSelections();
-        });
-      },
-    );
+  void _selectReport(ReportKind option) {
+    if (kind == option) return;
+    update(() {
+      kind = option;
+      rangeMode = _RangeMode.job;
+      jobDates = _JobDates.all;
+      start = end = null;
+      shift = null;
+      showShiftBreakdown = false;
+      _resetSelections();
+    });
+  }
+
+  void _discardUnavailable(RowData options) {
+    final availableJobs = _jobOptions(options);
+    final availableDias = _diaOptions(options).toSet();
+    final jobRemoved = jobs.keys.any((id) => !availableJobs.containsKey(id));
+    final diaRemoved = dias.any((dia) => !availableDias.contains(dia));
+    if (!jobRemoved && !diaRemoved) return;
+    update(() {
+      if (jobRemoved) {
+        jobs.removeWhere((id, _) => !availableJobs.containsKey(id));
+        if (jobsFirst) {
+          jobChosen = jobs.isNotEmpty;
+          dias = {};
+          diaChosen = false;
+        }
+      }
+      if (diaRemoved) {
+        dias.removeWhere((dia) => !availableDias.contains(dia));
+        diaChosen = dias.isNotEmpty;
+      }
+    });
   }
 
   Future<void> _selectMultiple({
@@ -235,7 +240,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final options = _optionsProvider((
       start: validDates ? start : null,
       end: validDates ? (singleDate ? start : end) : null,
-      jobs: (jobs.keys.toList()..sort()).join(_separator),
+      jobs: jobsFirst ? (jobs.keys.toList()..sort()).join(_separator) : '',
       dias: jobsFirst ? '' : sortedDias(dias).join(_separator),
       shift: isShift && start != null ? shift : null,
       includeDates: singleDate,
@@ -243,6 +248,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final choices = isRange && !datesReady
         ? const AsyncData<RowData>({})
         : ref.watch(options);
+    if (!isRange || datesReady) {
+      ref.listen(options, (_, next) {
+        if (next case AsyncData(:final value)) _discardUnavailable(value);
+      });
+    }
+    final availableJobs = _jobOptions(choices.value);
+    final availableDias = _diaOptions(choices.value);
     final dates = {
       for (final date
           in (choices.value?['dates'] as List? ?? const []).cast<String>())
@@ -255,7 +267,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         datesReady &&
         (!jobsFirst || (jobChosen && diaChosen)) &&
         choices.hasValue &&
+        !choices.isLoading &&
         !choices.hasError &&
+        jobs.keys.every(availableJobs.containsKey) &&
+        dias.every(availableDias.contains) &&
         snapshot?.isLoading != true;
 
     return PageBody(
@@ -264,19 +279,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           'Reports',
           detail: 'Review mill production and generate a company PDF.',
         ),
+        _ReportCards(selected: kind, onSelected: _selectReport),
         Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final option in ReportKind.values)
-                    _reportKindChip(context, option),
-                ],
-              ),
-              const SizedBox(height: 8),
               if (isJob)
                 Wrap(
                   spacing: 8,
@@ -390,104 +397,102 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 ),
               if (datesReady ||
                   (singleDate && (!choices.hasValue || choices.hasError)))
-                loadView(choices, (data) {
-                  final availableJobs = {
-                    for (final row in rows(data['jobs']))
-                      row['id'] as String: cellText(row['job_number']),
-                  };
-                  final jobChoices = {...jobs, ...availableJobs};
-                  final availableDias = (data['dias'] as List? ?? const [])
-                      .cast<String>();
-                  final diaChoices = {
-                    for (final dia in sortedDias([...dias, ...availableDias]))
-                      dia: dia,
-                  };
-                  final diaFilter = !isRange
-                      ? SearchPicker(
-                          label: 'Select DIA',
-                          value: jobsFirst && !diaChosen
-                              ? null
-                              : dias.firstOrNull ?? '',
-                          options: {'': 'All DIA', ...diaChoices},
-                          allowClear: false,
-                          onChanged: (value) => update(
-                            () => _setDias({
-                              if (value != null && value.isNotEmpty) value,
-                            }),
-                          ),
-                        )
-                      : _MultipleReportFilter(
-                          label: jobsFirst && !diaChosen
-                              ? 'Select DIA'
-                              : dias.isEmpty
-                              ? 'All DIA'
-                              : sortedDias(dias).join(', '),
-                          onPressed: () => _selectMultiple(
-                            title: 'Select DIA identifiers',
-                            allLabel: 'All DIA',
-                            choices: diaChoices,
-                            selected: dias,
-                            onChanged: _setDias,
-                          ),
-                        );
-                  final jobFilter = isRange
-                      ? _MultipleReportFilter(
-                          label: jobsFirst && !jobChosen
-                              ? 'Select job numbers'
-                              : jobs.isEmpty
-                              ? 'All Jobs'
-                              : jobs.keys
-                                    .map((id) => jobChoices[id])
-                                    .join(', '),
-                          onPressed: () => _selectMultiple(
-                            title: 'Select job numbers',
-                            allLabel: 'All Jobs',
-                            choices: jobChoices,
-                            selected: jobs.keys.toSet(),
-                            onChanged: (value) => _setJobs({
-                              for (final id in value) id: jobChoices[id]!,
-                            }),
-                          ),
-                        )
-                      : SearchPicker(
-                          label: 'Select job number',
-                          value: jobsFirst && !jobChosen
-                              ? null
-                              : jobs.keys.firstOrNull ?? '',
-                          options: {'': 'All Jobs', ...jobChoices},
-                          allowClear: false,
-                          onChanged: (value) => update(
-                            () => _setJobs({
-                              if (value != null && value.isNotEmpty)
-                                value: jobChoices[value]!,
-                            }),
-                          ),
-                        );
+                if (choices.isLoading)
+                  const LinearProgressIndicator()
+                else
+                  loadView(choices, (_) {
+                    final selectedJobs = jobs.keys
+                        .where(availableJobs.containsKey)
+                        .toSet();
+                    final diaChoices = {
+                      for (final dia in availableDias) dia: dia,
+                    };
+                    final selectedDias = dias.intersection(
+                      diaChoices.keys.toSet(),
+                    );
+                    final diaFilter = !isRange
+                        ? SearchPicker(
+                            label: 'Select DIA',
+                            value: jobsFirst && !diaChosen
+                                ? null
+                                : selectedDias.firstOrNull ?? '',
+                            options: {'': 'All DIA', ...diaChoices},
+                            allowClear: false,
+                            onChanged: (value) => update(
+                              () => _setDias({
+                                if (value != null && value.isNotEmpty) value,
+                              }),
+                            ),
+                          )
+                        : _MultipleReportFilter(
+                            label: jobsFirst && !diaChosen
+                                ? 'Select DIA'
+                                : selectedDias.isEmpty
+                                ? 'All DIA'
+                                : sortedDias(selectedDias).join(', '),
+                            onPressed: () => _selectMultiple(
+                              title: 'Select DIA identifiers',
+                              allLabel: 'All DIA',
+                              choices: diaChoices,
+                              selected: selectedDias,
+                              onChanged: _setDias,
+                            ),
+                          );
+                    final jobFilter = isRange
+                        ? _MultipleReportFilter(
+                            label: jobsFirst && !jobChosen
+                                ? 'Select job numbers'
+                                : selectedJobs.isEmpty
+                                ? 'All Jobs'
+                                : selectedJobs
+                                      .map((id) => availableJobs[id])
+                                      .join(', '),
+                            onPressed: () => _selectMultiple(
+                              title: 'Select job numbers',
+                              allLabel: 'All Jobs',
+                              choices: availableJobs,
+                              selected: selectedJobs,
+                              onChanged: (value) => _setJobs({
+                                for (final id in value) id: availableJobs[id]!,
+                              }),
+                            ),
+                          )
+                        : SearchPicker(
+                            label: 'Select job number',
+                            value: jobsFirst && !jobChosen
+                                ? null
+                                : selectedJobs.firstOrNull ?? '',
+                            options: {'': 'All Jobs', ...availableJobs},
+                            allowClear: false,
+                            onChanged: (value) => update(
+                              () => _setJobs({
+                                if (value != null && value.isNotEmpty)
+                                  value: availableJobs[value]!,
+                              }),
+                            ),
+                          );
 
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (!jobsFirst) diaFilter,
-                      jobFilter,
-                      if (jobsFirst && jobChosen) diaFilter,
-                      if (availableJobs.isEmpty &&
-                          (start != null || end != null || dias.isNotEmpty) &&
-                          validDates)
-                        const Notice('No job numbers match these filters.'),
-                    ],
-                  );
-                }, () => ref.invalidate(options)),
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!jobsFirst) diaFilter,
+                        jobFilter,
+                        if (jobsFirst && jobChosen) diaFilter,
+                        if (availableJobs.isEmpty &&
+                            (start != null || end != null || dias.isNotEmpty) &&
+                            validDates)
+                          const Notice('No job numbers match these filters.'),
+                      ],
+                    );
+                  }, () => ref.invalidate(options)),
               if (isJob) ...[
                 const SizedBox(height: 8),
-                Text(
-                  'Report Display Options',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
-                  title: const Text('Show Day and Night Shift Breakdown'),
-                  subtitle: const Text('Applies to the PDF.'),
+                  title: const Text(
+                    'Show Day and Night Shift Breakdown in PDF',
+                  ),
                   value: showShiftBreakdown,
                   onChanged: (value) =>
                       update(() => showShiftBreakdown = value ?? false),
@@ -507,14 +512,164 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ),
         ),
         if (snapshot != null)
-          loadView(
-            snapshot,
-            (data) => _ReportResult(data: data),
-            () => ref.invalidate(provider!),
-          ),
+          if (snapshot.isLoading)
+            const LinearProgressIndicator()
+          else
+            loadView(
+              snapshot,
+              (data) => _ReportResult(data: data),
+              () => ref.invalidate(provider!),
+            ),
       ],
     );
   }
+}
+
+class _ReportCards extends StatelessWidget {
+  const _ReportCards({required this.selected, required this.onSelected});
+  final ReportKind selected;
+  final ValueChanged<ReportKind> onSelected;
+
+  Widget _card(BuildContext context, ReportKind kind) {
+    final (
+      accent,
+      background,
+      darkAccent,
+      darkBackground,
+      icon,
+      subtitle,
+    ) = switch (kind) {
+      ReportKind.job => (
+        const Color(0xFF3568A8),
+        const Color(0xFFEAF1FC),
+        const Color(0xFFA8CCFF),
+        const Color(0xFF263B56),
+        Icons.assignment_outlined,
+        'Job history and production balance.',
+      ),
+      ReportKind.shift => (
+        const Color(0xFF167D78),
+        const Color(0xFFE7F4F1),
+        const Color(0xFF80D9D2),
+        const Color(0xFF203E3D),
+        Icons.calendar_today_outlined,
+        'Day and night shift production.',
+      ),
+      ReportKind.range => (
+        const Color(0xFF5145A6),
+        const Color(0xFFEEEDF9),
+        const Color(0xFFC9BEFF),
+        const Color(0xFF363154),
+        Icons.date_range_outlined,
+        'Job-wise and DIA-wise production.',
+      ),
+    };
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final color = dark ? darkAccent : accent;
+    final fill = dark ? darkBackground : background;
+    final active = kind == selected;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: BorderSide(
+        color: active ? color : color.withValues(alpha: .22),
+        width: active ? 2 : 1,
+      ),
+    );
+    return Semantics(
+      button: true,
+      selected: active,
+      child: Material(
+        key: ValueKey('report-card-${kind.name}'),
+        color: fill,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => onSelected(kind),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                SizedBox.square(
+                  dimension: 28,
+                  child: Stack(
+                    children: [
+                      Icon(icon, color: color, size: 25),
+                      if (kind == ReportKind.shift)
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: fill,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(Icons.schedule, color: color, size: 15),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        kind.label,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: color,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(subtitle, style: theme.textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+                if (active) ...[
+                  const SizedBox(width: 6),
+                  Icon(Icons.check_circle, color: color, size: 19),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final cards = [
+        for (final kind in ReportKind.values) _card(context, kind),
+      ];
+      if (constraints.maxWidth >= 760) {
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, card) in cards.indexed) ...[
+                if (index > 0) const SizedBox(width: 12),
+                Expanded(child: card),
+              ],
+            ],
+          ),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (index, card) in cards.indexed) ...[
+            if (index > 0) const SizedBox(height: 8),
+            card,
+          ],
+        ],
+      );
+    },
+  );
 }
 
 class _MultipleReportFilter extends StatelessWidget {
@@ -642,22 +797,22 @@ class _ReportResult extends StatelessWidget {
             ),
           ),
         ),
+        if (data.production.isEmpty) const Notice(_noProduction),
         for (final (index, section) in data.sections.indexed) ...[
           const SizedBox(height: 12),
-          if (section.jobId case final String id
-              when index == 0 || data.sections[index - 1].jobId != id)
+          if (index == 0 || data.sections[index - 1].jobId != section.jobId)
             Panel(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Job ${data.jobs[id]}',
+                    'Job ${data.jobs[section.jobId]}',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   for (final (label, value) in data.jobDetails(
-                    id,
+                    section.jobId,
                     data
-                        .jobProduction(id)
+                        .jobProduction(section.jobId)
                         .fold(0, (total, row) => total + row.quantity),
                   ))
                     Text('$label · $value'),
@@ -669,9 +824,6 @@ class _ReportResult extends StatelessWidget {
             section: section,
             columns: data.columns,
             numericFrom: ReportData.identityHeaders.length + 2,
-            showTotal:
-                data.sections.length > 1 ||
-                data.totalLabel != section.totalLabel,
           ),
         ],
         const SizedBox(height: 12),
@@ -692,12 +844,10 @@ class _ReportTable extends StatefulWidget {
     required this.section,
     required this.columns,
     required this.numericFrom,
-    required this.showTotal,
   });
   final ReportSection section;
   final List<String> columns;
   final int numericFrom;
-  final bool showTotal;
 
   List<List<String>> get records => section.records;
 
@@ -807,11 +957,10 @@ class _ReportTableState extends State<_ReportTable> {
               ],
             ),
           if (widget.records.isEmpty) const Text(_noProduction),
-          if (widget.showTotal)
-            Text(
-              '${widget.section.totalLabel} · ${kg(widget.section.total)} kg',
-              style: theme.textTheme.titleSmall,
-            ),
+          Text(
+            'DIA production total · ${kg(widget.section.total)} kg',
+            style: theme.textTheme.titleSmall,
+          ),
         ],
       ),
     );

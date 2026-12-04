@@ -36,7 +36,7 @@ class PdfReportLayout {
           'Daily Total (kg)',
         ]
       : [
-          ...ReportData.identityHeaders,
+          ...ReportData.identityHeaders.skip(_shiftReport ? 1 : 0),
           if (_split) ...[
             'Day Shift Production (kg)',
             'Night Shift Production (kg)',
@@ -49,7 +49,9 @@ class PdfReportLayout {
           'Remaining Balance (kg)',
         ];
 
-  int get numericFrom => request.byDia ? 5 : ReportData.identityHeaders.length;
+  int get numericFrom => request.byDia || _shiftReport
+      ? ReportData.identityHeaders.length - 1
+      : ReportData.identityHeaders.length;
 
   late final List<PdfReportSection> sections = _sections();
 
@@ -75,7 +77,10 @@ class PdfReportLayout {
       ];
     }
     return [
-      if (_shiftReport) (report.totalLabel, report.period),
+      if (_shiftReport) ...[
+        (report.totalLabel, report.period),
+        ('Overall Production', report.period),
+      ],
       if (request.kind == ReportKind.range)
         ('Grand Total Production', report.period),
     ];
@@ -131,10 +136,12 @@ class PdfReportLayout {
     return (
       title: 'Job $number',
       details: [
-        for (final (label, value) in report.jobDetails(id, total))
-          if (!label.startsWith('Job Completion') &&
-              !const {'Design', 'Loop Length'}.contains(label))
-            (label, value),
+        for (final (label, value) in report.jobDetails(
+          id,
+          total,
+          includeProductionTotals: false,
+        ))
+          if (!const {'Design', 'Loop Length'}.contains(label)) (label, value),
         for (final dia in dias)
           for (final MapEntry(key: (design, loop), value: positions)
               in programGroups[dia]?.entries ?? const [])
@@ -194,7 +201,7 @@ class PdfReportLayout {
   }
 
   List<String> _productionCells(ReportLine line) => [
-    ...line.identityCells,
+    ...line.identityCells.skip(_shiftReport ? 1 : 0),
     if (_split) ...[kg(line.day), kg(line.night)],
     kg(line.quantity),
     if (!_shiftReport) kg(line.cumulative),
