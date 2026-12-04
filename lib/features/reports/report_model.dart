@@ -22,7 +22,7 @@ class ReportRequest {
     bool showShiftBreakdown = false,
   }) : jobs = Map.unmodifiable(jobs),
        dias = List.unmodifiable(sortedDias(dias)),
-       byDia = kind == ReportKind.range && (diaTables || dias.isNotEmpty),
+       byDia = kind == ReportKind.range && diaTables,
        showShiftBreakdown = kind == ReportKind.job && showShiftBreakdown;
 
   final ReportKind kind;

@@ -98,8 +98,7 @@ enum _RangeMode {
 
 enum _JobDates {
   all('All Dates'),
-  day('Specific Date'),
-  range('Date range');
+  day('Specific Date');
 
   const _JobDates(this.label);
   final String label;
@@ -120,6 +119,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   Shift? shift;
   Map<String, String> jobs = {};
   Set<String> dias = {};
+  bool jobChosen = false;
+  bool diaChosen = false;
   bool showShiftBreakdown = false;
   ReportRequest? request;
 
@@ -127,9 +128,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   bool get isShift => kind == ReportKind.shift;
   bool get isJob => kind == ReportKind.job;
   bool get diaTables => isRange && rangeMode == _RangeMode.dia;
-  bool get useDias => isJob || diaTables;
+  bool get jobsFirst => isShift || (isRange && !diaTables);
   bool get singleDate => isShift || (isJob && jobDates == _JobDates.day);
-  bool get dateRange => isRange || (isJob && jobDates == _JobDates.range);
 
   ReportRequest _request() => ReportRequest(
     kind: kind,
@@ -144,8 +144,67 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   void update(VoidCallback change) => setState(() {
     change();
-    request = isShift && start != null ? _request() : null;
+    request = null;
   });
+
+  void _resetSelections() {
+    jobs = {};
+    dias = {};
+    jobChosen = diaChosen = false;
+  }
+
+  void _setJobs(Map<String, String> selection) {
+    if (jobsFirst &&
+        (!jobChosen || !setEquals(jobs.keys.toSet(), selection.keys.toSet()))) {
+      dias = {};
+      diaChosen = false;
+    }
+    jobs = selection;
+    jobChosen = true;
+  }
+
+  void _setDias(Set<String> selection) {
+    dias = selection;
+    diaChosen = true;
+  }
+
+  Widget _reportKindChip(BuildContext context, ReportKind option) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final (accent, tint) = switch (option) {
+      ReportKind.job =>
+        dark
+            ? (const Color(0xFFAED0FF), const Color(0xFF243750))
+            : (const Color(0xFF27598E), const Color(0xFFE4EFFF)),
+      ReportKind.shift =>
+        dark
+            ? (const Color(0xFF9BE4CA), const Color(0xFF203E37))
+            : (const Color(0xFF22644F), const Color(0xFFE1F2EA)),
+      ReportKind.range =>
+        dark
+            ? (const Color(0xFFDDC8FF), const Color(0xFF3F3054))
+            : (const Color(0xFF5B3E87), const Color(0xFFF0E8FA)),
+    };
+    final selected = kind == option;
+    return ChoiceChip(
+      label: Text(option.label),
+      labelStyle: TextStyle(color: accent, fontWeight: FontWeight.w700),
+      selectedColor: tint,
+      checkmarkColor: accent,
+      side: BorderSide(color: accent.withValues(alpha: selected ? .8 : .35)),
+      selected: selected,
+      onSelected: (_) {
+        if (selected) return;
+        update(() {
+          kind = option;
+          rangeMode = _RangeMode.job;
+          jobDates = _JobDates.all;
+          start = end = null;
+          shift = null;
+          _resetSelections();
+        });
+      },
+    );
+  }
 
   Future<void> _selectMultiple({
     required String title,
@@ -169,22 +228,32 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   @override
   Widget build(BuildContext context) {
     final validDates = start == null || end == null || !start!.isAfter(end!);
+    final datesReady =
+        validDates &&
+        (!singleDate || start != null) &&
+        (!isRange || (start != null && end != null));
     final options = _optionsProvider((
       start: validDates ? start : null,
       end: validDates ? (singleDate ? start : end) : null,
       jobs: (jobs.keys.toList()..sort()).join(_separator),
-      dias: sortedDias(dias).join(_separator),
-      shift: isShift ? shift : null,
+      dias: jobsFirst ? '' : sortedDias(dias).join(_separator),
+      shift: isShift && start != null ? shift : null,
       includeDates: singleDate,
     ));
-    final choices = ref.watch(options);
+    final choices = isRange && !datesReady
+        ? const AsyncData<RowData>({})
+        : ref.watch(options);
+    final dates = {
+      for (final date
+          in (choices.value?['dates'] as List? ?? const []).cast<String>())
+        DateTime.parse(date),
+    };
     final filters = request;
     final provider = filters == null ? null : _reportProvider(filters);
     final snapshot = provider == null ? null : ref.watch(provider);
     final canGenerate =
-        validDates &&
-        (!singleDate || start != null) &&
-        (!dateRange || (start != null && end != null)) &&
+        datesReady &&
+        (!jobsFirst || (jobChosen && diaChosen)) &&
         choices.hasValue &&
         !choices.hasError &&
         snapshot?.isLoading != true;
@@ -204,41 +273,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 runSpacing: 8,
                 children: [
                   for (final option in ReportKind.values)
-                    ChoiceChip(
-                      label: Text(option.label),
-                      selected: kind == option,
-                      onSelected: (_) {
-                        if (kind == option) return;
-                        update(() {
-                          kind = option;
-                          rangeMode = _RangeMode.job;
-                          jobDates = _JobDates.all;
-                          start = end = null;
-                          jobs = {};
-                          dias = {};
-                        });
-                      },
-                    ),
+                    _reportKindChip(context, option),
                 ],
               ),
-              if (isRange)
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final mode in _RangeMode.values)
-                      ChoiceChip(
-                        label: Text(mode.label),
-                        selected: rangeMode == mode,
-                        onSelected: (_) {
-                          if (mode == rangeMode) return;
-                          update(() {
-                            rangeMode = mode;
-                            dias = {};
-                          });
-                        },
-                      ),
-                  ],
-                ),
+              const SizedBox(height: 8),
               if (isJob)
                 Wrap(
                   spacing: 8,
@@ -252,13 +290,42 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           update(() {
                             jobDates = dates;
                             start = end = null;
+                            _resetSelections();
                           });
                         },
                       ),
                   ],
                 ),
-              const SizedBox(height: 8),
-              if (dateRange)
+              if (singleDate)
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    DateField(
+                      'Production Date',
+                      start,
+                      choices.hasValue && !choices.hasError
+                          ? (date) => update(() {
+                              if (start != date) _resetSelections();
+                              start = date;
+                            })
+                          : null,
+                      last: indiaToday(),
+                      availableDates: dates,
+                    ),
+                    if (start != null)
+                      IconButton(
+                        tooltip: 'Clear production date',
+                        onPressed: () => update(() {
+                          start = null;
+                          _resetSelections();
+                        }),
+                        icon: const Icon(Icons.close),
+                      ),
+                  ],
+                ),
+              if (singleDate && choices.hasValue && dates.isEmpty)
+                const Notice('No production dates match these filters.'),
+              if (isRange) ...[
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -266,17 +333,41 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     DateField(
                       'From Date',
                       start,
-                      (date) => update(() => start = date),
+                      (date) => update(() {
+                        if (start != date) _resetSelections();
+                        start = date;
+                      }),
                       last: indiaToday(),
                     ),
                     DateField(
                       'To Date',
                       end,
-                      (date) => update(() => end = date),
+                      (date) => update(() {
+                        if (end != date) _resetSelections();
+                        end = date;
+                      }),
                       last: indiaToday(),
                     ),
                   ],
                 ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final mode in _RangeMode.values)
+                      ChoiceChip(
+                        label: Text(mode.label),
+                        selected: rangeMode == mode,
+                        onSelected: (_) {
+                          if (mode == rangeMode) return;
+                          update(() {
+                            rangeMode = mode;
+                            _resetSelections();
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              ],
               if (!validDates)
                 const Notice('From Date must be on or before To Date.'),
               if (isShift)
@@ -289,47 +380,46 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       const ButtonSegment(value: null, label: Text('Both')),
                     ],
                     selected: {shift},
-                    onSelectionChanged: (value) =>
-                        update(() => shift = value.single),
+                    onSelectionChanged: !datesReady
+                        ? null
+                        : (value) => update(() {
+                            if (shift != value.single) _resetSelections();
+                            shift = value.single;
+                          }),
                   ),
                 ),
-              loadView(choices, (data) {
-                final availableJobs = {
-                  for (final row in rows(data['jobs']))
-                    row['id'] as String: cellText(row['job_number']),
-                };
-                final jobChoices = {...jobs, ...availableJobs};
-                final availableDias = (data['dias'] as List? ?? const [])
-                    .cast<String>();
-                final diaChoices = {
-                  for (final dia in sortedDias([...dias, ...availableDias]))
-                    dia: dia,
-                };
-                final dates = {
-                  for (final date
-                      in (data['dates'] as List? ?? const []).cast<String>())
-                    DateTime.parse(date),
-                };
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (useDias)
-                      if (isJob)
-                        SearchPicker(
+              if (datesReady ||
+                  (singleDate && (!choices.hasValue || choices.hasError)))
+                loadView(choices, (data) {
+                  final availableJobs = {
+                    for (final row in rows(data['jobs']))
+                      row['id'] as String: cellText(row['job_number']),
+                  };
+                  final jobChoices = {...jobs, ...availableJobs};
+                  final availableDias = (data['dias'] as List? ?? const [])
+                      .cast<String>();
+                  final diaChoices = {
+                    for (final dia in sortedDias([...dias, ...availableDias]))
+                      dia: dia,
+                  };
+                  final diaFilter = !isRange
+                      ? SearchPicker(
                           label: 'Select DIA',
-                          value: dias.firstOrNull ?? '',
+                          value: jobsFirst && !diaChosen
+                              ? null
+                              : dias.firstOrNull ?? '',
                           options: {'': 'All DIA', ...diaChoices},
                           allowClear: false,
                           onChanged: (value) => update(
-                            () => dias = {
+                            () => _setDias({
                               if (value != null && value.isNotEmpty) value,
-                            },
+                            }),
                           ),
                         )
-                      else
-                        _MultipleReportFilter(
-                          label: dias.isEmpty
+                      : _MultipleReportFilter(
+                          label: jobsFirst && !diaChosen
+                              ? 'Select DIA'
+                              : dias.isEmpty
                               ? 'All DIA'
                               : sortedDias(dias).join(', '),
                           onPressed: () => _selectMultiple(
@@ -337,65 +427,56 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                             allLabel: 'All DIA',
                             choices: diaChoices,
                             selected: dias,
-                            onChanged: (value) => dias = value,
+                            onChanged: _setDias,
                           ),
-                        ),
-                    if (isRange)
-                      _MultipleReportFilter(
-                        label: jobs.isEmpty
-                            ? 'All Jobs'
-                            : jobs.keys.map((id) => jobChoices[id]).join(', '),
-                        onPressed: () => _selectMultiple(
-                          title: 'Select job numbers',
-                          allLabel: 'All Jobs',
-                          choices: jobChoices,
-                          selected: jobs.keys.toSet(),
-                          onChanged: (value) => jobs = {
-                            for (final id in value) id: jobChoices[id]!,
-                          },
-                        ),
-                      )
-                    else
-                      SearchPicker(
-                        label: 'Select job number',
-                        value: jobs.keys.firstOrNull ?? '',
-                        options: {'': 'All Jobs', ...jobChoices},
-                        allowClear: false,
-                        onChanged: (value) => update(
-                          () => jobs = {
-                            if (value != null && value.isNotEmpty)
-                              value: jobChoices[value]!,
-                          },
-                        ),
-                      ),
-                    if (singleDate)
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          DateField(
-                            'Production Date',
-                            start,
-                            (date) => update(() => start = date),
-                            last: indiaToday(),
-                            availableDates: dates,
+                        );
+                  final jobFilter = isRange
+                      ? _MultipleReportFilter(
+                          label: jobsFirst && !jobChosen
+                              ? 'Select job numbers'
+                              : jobs.isEmpty
+                              ? 'All Jobs'
+                              : jobs.keys
+                                    .map((id) => jobChoices[id])
+                                    .join(', '),
+                          onPressed: () => _selectMultiple(
+                            title: 'Select job numbers',
+                            allLabel: 'All Jobs',
+                            choices: jobChoices,
+                            selected: jobs.keys.toSet(),
+                            onChanged: (value) => _setJobs({
+                              for (final id in value) id: jobChoices[id]!,
+                            }),
                           ),
-                          if (start != null)
-                            IconButton(
-                              tooltip: 'Clear production date',
-                              onPressed: () => update(() => start = null),
-                              icon: const Icon(Icons.close),
-                            ),
-                        ],
-                      ),
-                    if (singleDate && dates.isEmpty)
-                      const Notice('No production dates match these filters.'),
-                    if (availableJobs.isEmpty &&
-                        (start != null || end != null || dias.isNotEmpty) &&
-                        validDates)
-                      const Notice('No job numbers match these filters.'),
-                  ],
-                );
-              }, () => ref.invalidate(options)),
+                        )
+                      : SearchPicker(
+                          label: 'Select job number',
+                          value: jobsFirst && !jobChosen
+                              ? null
+                              : jobs.keys.firstOrNull ?? '',
+                          options: {'': 'All Jobs', ...jobChoices},
+                          allowClear: false,
+                          onChanged: (value) => update(
+                            () => _setJobs({
+                              if (value != null && value.isNotEmpty)
+                                value: jobChoices[value]!,
+                            }),
+                          ),
+                        );
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!jobsFirst) diaFilter,
+                      jobFilter,
+                      if (jobsFirst && jobChosen) diaFilter,
+                      if (availableJobs.isEmpty &&
+                          (start != null || end != null || dias.isNotEmpty) &&
+                          validDates)
+                        const Notice('No job numbers match these filters.'),
+                    ],
+                  );
+                }, () => ref.invalidate(options)),
               if (isJob) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -412,17 +493,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       update(() => showShiftBreakdown = value ?? false),
                 ),
               ],
-              if (!isShift)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.summarize_outlined),
-                    label: const Text('Generate Report'),
-                    onPressed: canGenerate
-                        ? () => setState(() => request = _request())
-                        : null,
-                  ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.summarize_outlined),
+                  label: const Text('Generate Report'),
+                  onPressed: canGenerate
+                      ? () => setState(() => request = _request())
+                      : null,
                 ),
+              ),
             ],
           ),
         ),

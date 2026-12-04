@@ -892,10 +892,12 @@ void main() {
         await tapReportLabel(tester, 'Date Range');
 
         final today = indiaToday();
+        expect(find.text('Select job numbers'), findsNothing);
+        await setReportDate(tester, 'From Date', today);
+        expect(find.text('Select job numbers'), findsNothing);
+        await setReportDate(tester, 'To Date', today);
         if (byDia) {
           await tapReportLabel(tester, 'DIA-wise');
-          await setReportDate(tester, 'From Date', today);
-          await setReportDate(tester, 'To Date', today);
           await tapReportLabel(tester, 'All DIA');
           final options = tester.widgetList<CheckboxListTile>(
             find.byType(CheckboxListTile),
@@ -908,28 +910,29 @@ void main() {
           await tapReportLabel(tester, 'Apply');
         }
 
-        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, byDia ? 'All Jobs' : 'Select job numbers');
         await tapReportLabel(tester, 'QA-024');
         await tapReportLabel(tester, 'QA-025');
         await tapReportLabel(tester, 'Apply');
         if (!byDia) {
-          await setReportDate(tester, 'From Date', today);
-          await setReportDate(tester, 'To Date', today);
+          await tapReportLabel(tester, 'Select DIA');
+          await tapReportLabel(tester, '19RIB');
+          await tapReportLabel(tester, '30A');
+          await tapReportLabel(tester, 'Apply');
         }
+        expect(store.rangeReportCalls, isEmpty);
         await tapReportLabel(tester, 'Generate Report');
         final (start, end, jobs, dias) = store.rangeReportCalls.single;
         expect((start, end), (today, today));
         expect(jobs, ['test', 'other']);
-        expect(dias, byDia ? ['19RIB', '30A'] : isEmpty);
+        expect(dias, ['19RIB', '30A']);
 
         await tapReportLabel(tester, 'QA-024, QA-025');
         await tapReportLabel(tester, 'All Jobs');
         await tapReportLabel(tester, 'Apply');
-        if (byDia) {
-          await tapReportLabel(tester, '19RIB, 30A');
-          await tapReportLabel(tester, 'All DIA');
-          await tapReportLabel(tester, 'Apply');
-        }
+        await tapReportLabel(tester, byDia ? '19RIB, 30A' : 'Select DIA');
+        await tapReportLabel(tester, 'All DIA');
+        await tapReportLabel(tester, 'Apply');
         await tapReportLabel(tester, 'Generate Report');
         expect(store.rangeReportCalls.last.$3, isEmpty);
         expect(store.rangeReportCalls.last.$4, isEmpty);
@@ -996,6 +999,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final headings = ReportKind.values.map(
+        (kind) => tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, kind.label),
+        ),
+      );
+      expect(
+        headings.map((chip) => chip.labelStyle?.fontWeight),
+        everyElement(FontWeight.w700),
+      );
+      expect(
+        headings.map((chip) => chip.labelStyle?.color).toSet(),
+        hasLength(3),
+      );
       final diaPicker = tester
           .widgetList<SearchPicker>(find.byType(SearchPicker))
           .first;
@@ -1008,6 +1024,12 @@ void main() {
         '28B',
         '30A',
       ]);
+      expect(find.text('Date range'), findsNothing);
+      await tapReportLabel(tester, 'Specific Date');
+      expect(dateField('From Date'), findsNothing);
+      expect(dateField('To Date'), findsNothing);
+      expect(find.text('All Jobs'), findsNothing);
+      await setReportDate(tester, 'Production Date', today);
       await tapReportLabel(tester, 'All DIA');
       await tester.enterText(find.byType(TextField), '30a');
       await tester.pumpAndSettle();
@@ -1016,12 +1038,6 @@ void main() {
       expect(find.text('UNRELATED'), findsNothing);
       expect(find.text('COMPLETE'), findsNothing);
       await tapReportLabel(tester, 'ARCHIVED');
-      await tapReportLabel(tester, 'Specific Date');
-      expect(
-        tester.widget<DateField>(dateField('Production Date')).availableDates,
-        {today},
-      );
-      await setReportDate(tester, 'Production Date', today);
       await tapReportLabel(tester, 'Generate Report');
       final (start, end, jobs, dias) = store.rangeReportCalls.single;
       expect((start, end), (today, today));
@@ -1030,9 +1046,11 @@ void main() {
       expect(find.text('Generate PDF'), findsOneWidget);
 
       await tapReportLabel(tester, 'Date and Shift-wise');
-      await tapReportLabel(tester, 'Night');
+      expect(find.text('Select job number'), findsNothing);
       await setReportDate(tester, 'Production Date', yesterday);
-      await tapReportLabel(tester, 'All Jobs');
+      await tapReportLabel(tester, 'Night');
+      expect(find.text('Select DIA'), findsNothing);
+      await tapReportLabel(tester, 'Select job number');
       final dialog = find.byType(AlertDialog);
       expect(
         find.descendant(of: dialog, matching: find.text('ARCHIVED')),
@@ -1043,11 +1061,17 @@ void main() {
         findsNothing,
       );
       await tapReportLabel(tester, 'COMPLETE');
-      expect(store.rangeReportCalls.last.$3, ['completed']);
+      await tapReportLabel(tester, 'Select DIA');
+      await tapReportLabel(tester, '28B');
       expect(
         tester.widget<DateField>(dateField('Production Date')).availableDates,
         {yesterday},
       );
+      expect(store.rangeReportCalls, hasLength(1));
+      expect(find.text('Generate PDF'), findsNothing);
+      await tapReportLabel(tester, 'Generate Report');
+      expect(store.rangeReportCalls.last.$3, ['completed']);
+      expect(store.rangeReportCalls.last.$4, ['28B']);
       expect(find.text('Generate PDF'), findsOneWidget);
     },
   );
@@ -1109,20 +1133,40 @@ void main() {
         await tapReportLabel(tester, 'All Jobs');
         await tapReportLabel(tester, 'QA-024');
       } else if (kind == ReportKind.shift) {
-        expect(find.text('Generate Report'), findsNothing);
+        expect(find.text('Generate Report'), findsOneWidget);
         expect(find.text('Generate PDF'), findsNothing);
-        await tapReportLabel(tester, 'Night');
         await setReportDate(tester, 'Production Date', indiaToday());
+        await tapReportLabel(tester, 'Night');
+        await tapReportLabel(tester, 'Select job number');
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'Select DIA');
+        await tapReportLabel(tester, 'All DIA');
+        await tapReportLabel(tester, 'Generate Report');
         expect(find.text('Generate PDF'), findsOneWidget);
         await tapReportLabel(tester, 'Both');
+        expect(find.text('Generate PDF'), findsNothing);
+        await tapReportLabel(tester, 'Select job number');
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'Select DIA');
+        await tapReportLabel(tester, 'All DIA');
+        await tapReportLabel(tester, 'Generate Report');
         expect(find.textContaining('Both shifts'), findsOneWidget);
         final yesterday = indiaToday().subtract(const Duration(days: 1));
         await setReportDate(tester, 'Production Date', yesterday);
-        expect(store.rangeReportCalls.last.$1, yesterday);
         await tapReportLabel(tester, 'Night');
+        await tapReportLabel(tester, 'Select job number');
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'Select DIA');
+        await tapReportLabel(tester, 'All DIA');
       } else {
         await setReportDate(tester, 'From Date', indiaToday());
         await setReportDate(tester, 'To Date', indiaToday());
+        await tapReportLabel(tester, 'Select job numbers');
+        await tapReportLabel(tester, 'QA-024');
+        await tapReportLabel(tester, 'Apply');
+        await tapReportLabel(tester, 'Select DIA');
+        await tapReportLabel(tester, '30A');
+        await tapReportLabel(tester, 'Apply');
       }
 
       final checkbox = find.widgetWithText(
@@ -1141,12 +1185,8 @@ void main() {
         job ? findsOneWidget : findsNothing,
       );
       if (job) expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
-      if (kind != ReportKind.shift) {
-        expect(export, findsNothing);
-        await tester.ensureVisible(generate);
-        await tester.tap(generate);
-        await tester.pumpAndSettle();
-      }
+      expect(export, findsNothing);
+      await tapReportLabel(tester, 'Generate Report');
       expect(find.text('Total Production (kg)'), findsOneWidget);
       expect(find.text('Ordered Quantity (kg)'), findsOneWidget);
       expect(find.text('Yarn Details'), findsOneWidget);
@@ -1184,6 +1224,7 @@ void main() {
       final pdfScreen = find.byType(PdfReportScreen);
       final preview = tester.widget<PdfReportScreen>(pdfScreen);
       expect(preview.report.period, 20000);
+      expect(preview.report.request.byDia, isFalse);
       expect(preview.report.request.showShiftBreakdown, job);
       expect(
         preview.report.request.shift,

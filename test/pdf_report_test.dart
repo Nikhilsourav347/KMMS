@@ -155,6 +155,7 @@ void main() {
           start: date,
           end: DateTime(2026, 11, 27),
           jobs: {..._job, 'job-2': 'QA-002'},
+          dias: ['28RIB', '32'],
           showShiftBreakdown: true,
         ),
         [
@@ -305,6 +306,7 @@ void main() {
           start: date,
           end: DateTime(2026, 11, 27),
           dias: ['30A', '28RIB'],
+          diaTables: true,
         ),
         [
           _day(date: '2026-11-24', day: 10, night: 0, cumulative: 10),
@@ -386,6 +388,7 @@ void main() {
         start: date,
         end: date,
         dias: ['30A'],
+        diaTables: true,
       ),
       [],
     );

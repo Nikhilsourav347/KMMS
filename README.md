@@ -8,9 +8,9 @@ KMMS tracks machine status, bookings, knitting jobs and shift production for Uni
 - **Manager** updates running status, manages calendar bookings, enters jobs and production, and generates reports. The shift date for Night production is the date the shift starts.
 - Both roles have an inbox. Supabase routes events by role and tracks which notifications each user has read.
 
-- **Job-wise** supports all jobs or one job, all DIAs or one DIA, and all dates, a production date or a date range. Ongoing, completed and archived jobs are available. The preview and PDF group programs by DIA, and the job PDF can show separate Day and Night columns.
-- **Date and Shift-wise** supports all jobs or one job, a production date, and Day, Night or Both. The date and job pickers update as you change either filter.
-- **Date Range** supports multiple jobs or All Jobs. DIA-wise mode also supports multiple DIAs or All DIA, with separate DIA tables and daily PDF totals.
+- **Job-wise** starts with All Dates or Specific Date. Choose all jobs or one job and all DIAs or one DIA. Ongoing, completed and archived jobs are available. The preview and PDF group programs by DIA, and the job PDF can show separate Day and Night columns.
+- **Date and Shift-wise** starts with the production date. Choose Day, Night or Both, then choose a job or All Jobs, and a DIA or All DIA. Select **Generate Report** to see the result.
+- **Date Range** starts with From Date and To Date. In Job Number-wise mode, choose jobs and then DIAs. In DIA-wise mode, choose DIAs and jobs for separate DIA tables and daily PDF totals. Both modes support All Jobs and All DIA.
 
 ## Architecture
 
