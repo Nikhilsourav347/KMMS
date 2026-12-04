@@ -117,20 +117,14 @@ class PdfReportLayout {
     final programs = report.jobPrograms(id).toList();
     final lines = report.jobProduction(id).toList();
     final total = lines.fold(0, (sum, line) => sum + line.quantity);
-    final dias = sortedDias([
-      ...programs.map((program) => cellText(program['dia'])),
-      ...lines.map((line) => line.dia),
-    ]);
+    final dias = report.jobDias(id);
 
     // The program numbers keep each design paired with its own loop length.
-    final programGroups = <(String, String, String), List<String>>{};
+    final programGroups = <String, Map<(String, String), List<String>>>{};
     for (final p in programs) {
-      final key = (
-        cellText(p['dia']),
-        cellText(p['specification']),
-        cellText(p['loop_length']),
-      );
-      (programGroups[key] ??= []).add(
+      final groups = programGroups[cellText(p['dia'])] ??= {};
+      final key = (cellText(p['specification']), cellText(p['loop_length']));
+      (groups[key] ??= []).add(
         cellText(p['position'] ?? p['program_position']),
       );
     }
@@ -144,12 +138,13 @@ class PdfReportLayout {
             'Job Completion Status',
           }.contains(label))
             (label, value),
-        for (final MapEntry(key: (dia, design, loop), value: positions)
-            in programGroups.entries)
-          (
-            'DIA $dia · Program ${positions.join(', ')}',
-            '$design · Loop Length $loop',
-          ),
+        for (final dia in dias)
+          for (final MapEntry(key: (design, loop), value: positions)
+              in programGroups[dia]?.entries ?? const [])
+            (
+              'DIA $dia · Program ${positions.join(', ')}',
+              '$design · Loop Length $loop',
+            ),
       ],
       tables: [for (final dia in dias) _jobDiaTable(dia, programs, lines)],
       totals: [

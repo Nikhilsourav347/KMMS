@@ -19,43 +19,19 @@ final _reportProvider = FutureProvider.autoDispose
       ref.watch(
         revisionsProvider(Dataset.production).select((update) => update.value),
       );
-      ref.watch(
-        revisionsProvider(Dataset.jobs).select((update) => update.value),
-      );
       final repository = ref.watch(repositoryProvider);
-      final operations = ref.watch(operationsProvider);
       final machines = filters.byDia
           ? ref.watch(registeredMachinesProvider).value ?? const <RowData>[]
           : const <RowData>[];
 
       final RowData result;
-      if (filters.kind == ReportKind.range && operations != null) {
-        result = await operations.rangeReport(
+      if (filters.kind == ReportKind.range) {
+        result = await repository.rangeReport(
           filters.start!,
           filters.end!,
           jobIds: filters.jobs.keys,
           dias: filters.dias,
         );
-      } else if (filters.kind == ReportKind.range && filters.jobs.isNotEmpty) {
-        final jobs = (await ref.watch(
-          jobsProvider.future,
-        )).where((job) => filters.jobs.containsKey(job['id'])).toList();
-        final programs = <RowData>[];
-        final days = <RowData>[];
-        final entries = <RowData>[];
-        const batchSize = 4;
-        for (var i = 0; i < jobs.length; i += batchSize) {
-          final reports = await Future.wait([
-            for (final job in jobs.skip(i).take(batchSize))
-              _rangeJobReport(repository, job, filters.end!),
-          ]);
-          for (final report in reports) {
-            programs.addAll(rows(report['programs']));
-            days.addAll(rows(report['days']));
-            entries.addAll(rows(report['entries']));
-          }
-        }
-        result = {'programs': programs, 'days': days, 'entries': entries};
       } else {
         result = await repository.report(
           start: filters.start,
@@ -63,7 +39,6 @@ final _reportProvider = FutureProvider.autoDispose
           jobId: filters.kind == ReportKind.job
               ? filters.jobs.keys.single
               : null,
-          dia: filters.dias.length == 1 ? filters.dias.single : null,
         );
       }
 
@@ -82,36 +57,6 @@ final _reportProvider = FutureProvider.autoDispose
       );
     });
 
-Future<RowData> _rangeJobReport(
-  MillData repository,
-  RowData job,
-  DateTime end,
-) async {
-  final jobId = job['id'] as String;
-  // Query through the end date to include progress made before the selected range.
-  final (report, allPrograms) = await (
-    repository.report(end: end, jobId: jobId),
-    repository.programs(jobId),
-  ).wait;
-  final reported = rows(report['programs']);
-  final reportedIds = reported.map((program) => program['id']).toSet();
-
-  return {
-    ...report,
-    'programs': [
-      ...reported,
-      for (final program in allPrograms)
-        if (!reportedIds.contains(program['id']))
-          {
-            ...job,
-            ...program,
-            // This program has no production as of the selected end date.
-            'balance_kg': program['ordered_kg'],
-          },
-    ],
-  };
-}
-
 final _periodDiasProvider = FutureProvider.autoDispose
     .family<List<String>, (DateTime, DateTime)>((ref, period) {
       ref.watch(
@@ -120,12 +65,35 @@ final _periodDiasProvider = FutureProvider.autoDispose
       return ref.watch(repositoryProvider).reportDias(period.$1, period.$2);
     });
 
+final _jobProgramDiasProvider =
+    FutureProvider.autoDispose<List<({String jobId, String dia})>>((ref) {
+      ref.watch(
+        revisionsProvider(Dataset.jobs).select((update) => update.value),
+      );
+      return ref.watch(repositoryProvider).jobProgramDias();
+    });
+
 enum _RangeMode {
   job('Job Number-wise'),
   dia('DIA-wise');
 
   const _RangeMode(this.label);
   final String label;
+}
+
+enum _JobStatus {
+  ongoing('Ongoing'),
+  completed('Completed'),
+  archived('Archived');
+
+  const _JobStatus(this.label);
+  final String label;
+
+  bool matches(RowData job) => switch (this) {
+    ongoing => job['archived_at'] == null && job['completed'] != true,
+    completed => job['completed'] == true,
+    archived => job['archived_at'] != null,
+  };
 }
 
 class ReportsScreen extends ConsumerStatefulWidget {
@@ -141,7 +109,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   DateTime start = indiaToday();
   DateTime end = indiaToday();
   Shift? shift = Shift.morning;
+  String? jobDia;
   String? jobId;
+  _JobStatus jobStatus = _JobStatus.ongoing;
   Set<String> selections = {};
   bool showShiftBreakdown = false;
   ReportRequest? request;
@@ -167,21 +137,37 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final range = kind == ReportKind.range;
     final jobReport = kind == ReportKind.job;
     final shiftReport = kind == ReportKind.shift;
-    final useJobs = jobReport || (range && rangeMode == _RangeMode.job);
+    final rangeByJob = range && rangeMode == _RangeMode.job;
     final useDias = range && rangeMode == _RangeMode.dia;
     final validDates = !range || !start.isAfter(end);
-    final jobs = useJobs
+    final jobProgramDias = jobReport
+        ? ref.watch(_jobProgramDiasProvider)
+        : const AsyncData(<({String jobId, String dia})>[]);
+    final links = jobProgramDias.value ?? const [];
+    final jobDiaChoices = {
+      for (final dia in sortedDias(links.map((link) => link.dia))) dia: dia,
+    };
+    final hasSelectedDia = jobDiaChoices.containsKey(jobDia);
+    final matchingJobIds = {
+      for (final link in links)
+        if (link.dia == jobDia) link.jobId,
+    };
+    final jobs = rangeByJob || (jobReport && hasSelectedDia)
         ? ref.watch(jobsProvider)
         : const AsyncData(<RowData>[]);
+    final availableJobs = (jobs.value ?? const <RowData>[]).where((job) {
+      if (jobReport) {
+        return matchingJobIds.contains(job['id']) && jobStatus.matches(job);
+      }
+      return job['job_date'] == null ||
+          (job['job_date'] as String).compareTo(isoDate(end)) <= 0;
+    });
     final jobChoices = {
-      for (final job in jobs.value ?? const <RowData>[])
-        if (!range ||
-            job['job_date'] == null ||
-            (job['job_date'] as String).compareTo(isoDate(end)) <= 0)
-          job['id'] as String: job['job_number'] as String,
+      for (final job in availableJobs)
+        job['id'] as String: job['job_number'] as String,
     };
-    final pickedJob = jobs.value
-        ?.where((job) => job['id'] == jobId)
+    final pickedJob = availableJobs
+        .where((job) => job['id'] == jobId)
         .firstOrNull;
     final period = (start, end);
     final active = useDias
@@ -195,13 +181,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         dia: dia,
     };
     final choices = useDias ? diaChoices : jobChoices;
-    final selected = selections.intersection(choices.keys.toSet());
+    final selected = choices.keys.where(selections.contains).toSet();
     final filters = request;
     final provider = filters == null ? null : _reportProvider(filters);
     final snapshot = provider == null ? null : ref.watch(provider);
     final canGenerate =
         validDates &&
-        (!jobReport || pickedJob != null) &&
+        (!jobReport ||
+            (pickedJob != null &&
+                !jobProgramDias.hasError &&
+                !jobs.hasError &&
+                !jobProgramDias.isLoading &&
+                !jobs.isLoading)) &&
         (!range || selected.isNotEmpty) &&
         snapshot?.isLoading != true;
 
@@ -228,7 +219,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         update(() {
                           kind = option;
                           rangeMode = _RangeMode.job;
+                          jobDia = null;
                           jobId = null;
+                          jobStatus = _JobStatus.ongoing;
                           selections = {};
                         });
                       },
@@ -295,7 +288,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                if (useJobs && (jobs.isLoading || jobs.hasError))
+                if (rangeByJob && (jobs.isLoading || jobs.hasError))
                   loadView(
                     jobs,
                     (_) => const SizedBox.shrink(),
@@ -345,22 +338,61 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               ],
               if (jobReport) ...[
                 loadView(
-                  jobs,
-                  (_) => SearchPicker(
-                    label: 'Select job number',
-                    value: jobId,
-                    options: jobChoices,
-                    onChanged: (value) => update(() => jobId = value),
-                  ),
-                  () => ref.invalidate(jobsProvider),
+                  jobProgramDias,
+                  (_) => jobDiaChoices.isEmpty
+                      ? const Notice('No job program DIAs are available.')
+                      : SearchPicker(
+                          label: 'Select DIA',
+                          value: hasSelectedDia ? jobDia : null,
+                          options: jobDiaChoices,
+                          onChanged: (value) {
+                            if (jobDia == value) return;
+                            update(() {
+                              jobDia = value;
+                              jobId = null;
+                            });
+                          },
+                        ),
+                  () => ref.invalidate(_jobProgramDiasProvider),
                 ),
+                if (hasSelectedDia && !jobProgramDias.hasError) ...[
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final status in _JobStatus.values)
+                        ChoiceChip(
+                          label: Text(status.label),
+                          selected: jobStatus == status,
+                          onSelected: (_) {
+                            if (jobStatus == status) return;
+                            update(() {
+                              jobStatus = status;
+                              jobId = null;
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                  loadView(
+                    jobs,
+                    (_) => jobChoices.isEmpty
+                        ? Notice(
+                            'No ${jobStatus.label.toLowerCase()} jobs for DIA $jobDia.',
+                          )
+                        : SearchPicker(
+                            label: 'Select job number',
+                            value: pickedJob == null ? null : jobId,
+                            options: jobChoices,
+                            onChanged: (value) => update(() => jobId = value),
+                          ),
+                    () => ref.invalidate(jobsProvider),
+                  ),
+                ],
                 if (pickedJob != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text('Party · ${pickedJob['party']}'),
                   ),
-              ],
-              if (jobReport) ...[
                 const SizedBox(height: 16),
                 Text(
                   'Report Display Options',
@@ -392,7 +424,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                               end: range ? end : null,
                               jobs: {
                                 if (jobReport) jobId!: jobChoices[jobId]!,
-                                if (range && useJobs)
+                                if (rangeByJob)
                                   for (final key in selected)
                                     key: jobChoices[key]!,
                               },
@@ -538,6 +570,25 @@ class _ReportResult extends StatelessWidget {
             ),
           ),
         ),
+        if (data.request.kind == ReportKind.job) ...[
+          const SizedBox(height: 12),
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Job ${data.request.jobs.values.single}',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                for (final (label, value) in data.jobDetails(
+                  data.request.jobs.keys.single,
+                  data.period,
+                ))
+                  Text('$label · $value'),
+              ],
+            ),
+          ),
+        ],
         for (final section in data.sections) ...[
           const SizedBox(height: 12),
           _ReportTable(

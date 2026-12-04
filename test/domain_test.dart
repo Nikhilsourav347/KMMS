@@ -32,6 +32,26 @@ void main() {
     expect(parseGrams('1e2'), isNull);
   });
 
+  test('DIA identifiers sort by number and then suffix', () {
+    expect(
+      sortedDias([
+        '32B',
+        '28A',
+        '32A',
+        '28B',
+        '9',
+        '32',
+        '28',
+        '28A',
+        '26',
+        '30',
+        '36',
+        '34',
+      ]),
+      ['9', '26', '28', '28A', '28B', '30', '32', '32A', '32B', '34', '36'],
+    );
+  });
+
   test('each role receives its required module set', () {
     expect(
       Module.values.where((m) => m.availableTo(StaffRole.manager)),

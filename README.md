@@ -1,42 +1,46 @@
 # Unique Knitting Mills
 
-Unique Knitting Mills uses Supabase for staff authentication and shared operational records. Follow the [Supabase setup guide](docs/supabase-setup.md) to configure a build.
+KMMS tracks machine status, bookings, knitting jobs and shift production for Unique Knitting Mills. Staff use it to plan machine capacity, check production against ordered quantities and generate company PDFs. [Open the GitHub Pages app](https://nikhilsourav347.github.io/KMMS/)
 
-## Getting started
+## Staff workflows
 
-Open the [GitHub Pages app](https://nikhilsourav347.github.io/KMMS/) in Safari or Chrome.
+- **Admin** manages staff accounts and the machine registry, views running status and job history, manages calendar bookings, and generates reports.
+- **Manager** updates running status, manages calendar bookings, enters jobs and production, and generates reports. The shift date for Night production is the date the shift starts.
+- Both roles have an inbox. Supabase routes events by role and tracks which notifications each user has read.
 
-1. Sign in with the work account provided by your administrator. Select the login matching your staff role.
-2. In the Admin **Profile**, add staff accounts and register each machine with its machine number and DIA. Machine type and other specifications are optional.
-3. Sign out and use **Manager Login**. Use the ON/OFF cards for daily machine status. Admins and Managers can select a date cell in **Machine Schedule** to book or cancel that date. A Night production entry uses the date its shift starts.
-4. Open **Reports** to generate a Job-wise, Date and Shift-wise, or Date Range report. Check cumulative production and remaining balance before generating the PDF. Enable **Show Day and Night Shift Breakdown** in Job-wise reports when you need separate shift quantities.
-5. Use the system back button or the page’s back arrow to return to the dashboard. Refreshing the browser verifies the stored Supabase session.
+For a **Job-wise** report, select a DIA, select an ongoing job, then choose **Generate Report**. Use **Completed** or **Archived** to find past jobs. The preview and PDF cover the entire job, with a separate table per DIA. Day and Night columns are optional in the job PDF. **Date and Shift-wise** and **Date Range** reports are also available. Date Range supports multiple jobs or DIAs.
 
-Administrators can monitor jobs and production without editing either. Removing a machine with history archives its registration, preserves prior records, and frees up its machine number for a new registration.
+## Architecture
 
-## Run and build
+The Flutter/Dart client uses Riverpod to load operational data and refresh screens. Supabase provides PostgreSQL, email/password Auth, Realtime and Cron. A TypeScript Edge Function provisions staff accounts. The Dart `pdf` package builds branded reports, and `printing` provides preview and print support.
 
-Use Flutter 3.38.6 or newer, an Android SDK for Android builds, and Chrome for local web development. On Windows without Developer Mode, set `$env:FLUTTER_WINDOWS = 'false'` first.
+- `lib/app/` starts the app, restores sessions and routes staff to the modules their role can access.
+- `lib/core/` defines the repository and providers. `supabase_backend.dart` handles auth, database calls and the session-scoped Realtime channel. `domain.dart` contains shift dates, quantity conversion and natural DIA ordering.
+- `lib/features/` contains the feature screens. In `reports/`, `report_model.dart` builds shared row calculations and preview sections, while `pdf_report_layout.dart` and `pdf_report.dart` arrange and render the PDF.
+- `supabase/` contains incremental migrations, SQL tests, the recovery template and `functions/ukm-create-account/`. `test/` contains Flutter workflow, navigation, auth and report tests.
+
+On sign-in and session restore, `ukm_profile` checks the user's active staff profile. Choosing the wrong role at login signs the user out. PostgreSQL row-level security and role checks in write functions enforce access at the database. `ukm-create-account` checks the caller's active Admin role before using server-side credentials to provision an account.
+
+The app listens on a single Supabase Realtime channel for operational and inbox changes. Events refresh the affected Riverpod providers. Machine status updates carry a revision so the app can ignore stale events, and a reconnect reloads the current state.
+
+## Data and database functions
+
+- `auth.users` links to `profiles`. A party has many `jobs`, each job has one or more `job_programs`, and each program has its own DIA, design and ordered quantity. `production_entries` belong to a program and are keyed by production date and shift.
+- `machines` link to `schedules` and status records. `daily_machine_status` holds current daily state, with older status/history tables supplying fallback data. `ukm_events` stores notifications, and `ukm_event_reads` tracks per-user read state.
+- `ukm_jobs` and `ukm_program_totals` summarize completion and production. The Job-wise picker reads `(job_id, dia)` directly from `job_programs` and uses `ukm_jobs` to filter by completion and archive state.
+- `ukm_save_job`, `ukm_production_sheet` and `ukm_save_production` validate job changes and load or save shift quantities. `ukm_report`, `ukm_report_selection` and `ukm_report_dias` supply production history, date-range data and historical DIA options.
+- `ukm_machine_day` and `ukm_write_running` read and update daily status. `ukm_calendar` and `ukm_manage_booking` load, book and cancel machine dates. `ukm_inbox` and `ukm_mark_read` manage notification visibility and read state.
+- Supabase Cron calls `ukm_reset_daily_machine_status` at **09:30 and 21:00 IST**. It stops running machines, preserves updates made after the scheduled cutoff and records one notification per reset. `ukm_reset_shift` handles rollover for the older shift-status model.
+
+## Local setup and deployment
+
+Install Flutter 3.38.6 or newer and Chrome for web development. Follow the [Supabase setup guide](docs/supabase-setup.md) to configure the project and create the ignored `config.local.json` with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Keep privileged keys on the server.
 
 ```powershell
 flutter pub get
 flutter analyze
 flutter test
 flutter run -d chrome --web-port 8080 --dart-define-from-file=config.local.json
-flutter run -d <android-device-id> --dart-define-from-file=config.local.json
-$env:UKM_TEST_SIGNING = '1'
-flutter build apk --release --target-platform android-arm64 --dart-define-from-file=config.local.json
-flutter build web --release --base-href /KMMS/ --pwa-strategy=none --dart-define-from-file=config.local.json
 ```
 
-For Android distribution, unset `UKM_TEST_SIGNING` and configure the company signing key using `android/key.properties.example`. For hosting the web build at the root of a local server, use `--base-href /`.
-
-GitHub Actions builds and deploys the site on pushes to `main`. Run **Deploy Flutter to GitHub Pages** from the Actions tab to redeploy manually.
-
-## Project layout
-
-- `lib/app/` contains startup, dashboard and platform back navigation.
-- `lib/core/` contains Supabase sessions, profile verification, operational data access and Riverpod providers.
-- `lib/features/` contains authentication, profiles, machines, scheduling, jobs, production and reporting.
-- `test/` contains automated local workflow, navigation, mobile layout and report checks.
-- `supabase/` contains cloud schema migrations, database tests, and the staff provisioning function.
+GitHub Actions builds and deploys the Flutter web app to `/KMMS/` on pushes to `main`. Configure the two client values as Actions variables. For Android builds, install the Android SDK and follow the signing and build steps in the [deployment guide](docs/supabase-setup.md#deploy-the-cloud-build).

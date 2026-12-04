@@ -66,12 +66,6 @@ typedef MachineStatus = ({bool running, int revision});
 typedef MachineStatusUpdate = ({int id, String date, MachineStatus status});
 
 abstract interface class StaffOperations {
-  Future<RowData> rangeReport(
-    DateTime start,
-    DateTime end, {
-    required Iterable<String> jobIds,
-    required Iterable<String> dias,
-  });
   Future<List<RowData>> bookings(DateTime first, DateTime last);
   Future<void> saveBooking(
     int machine,
@@ -122,6 +116,7 @@ abstract interface class MillData {
   });
   Future<List<RowData>> jobs();
   Future<List<RowData>> programs(String jobId);
+  Future<List<({String jobId, String dia})>> jobProgramDias();
   Future<RowData> productionSheet(String jobId, DateTime date, Shift shift);
   Future<void> saveProduction(
     String jobId,
@@ -134,8 +129,13 @@ abstract interface class MillData {
     DateTime? end,
     Shift? shift,
     String? jobId,
-    String? partyId,
     String? dia,
   });
   Future<List<String>> reportDias(DateTime start, DateTime end);
+  Future<RowData> rangeReport(
+    DateTime start,
+    DateTime end, {
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+  });
 }

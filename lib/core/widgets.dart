@@ -267,7 +267,7 @@ class SearchPicker extends StatelessWidget {
                     builder: (context) =>
                         _PickerDialog(title: label, options: options),
                   );
-                  if (result != null) onChanged(result);
+                  if (context.mounted && result != null) onChanged(result);
                 },
         ),
       ),

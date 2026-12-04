@@ -175,6 +175,11 @@ class ReportData {
   Iterable<ReportLine> jobProduction(String jobId) =>
       production.where((line) => line.data['job_id'] == jobId);
 
+  List<String> jobDias(String jobId) => sortedDias([
+    for (final program in jobPrograms(jobId)) cellText(program['dia']),
+    for (final line in jobProduction(jobId)) line.dia,
+  ]);
+
   List<ReportLine> _production() {
     final start = request.start == null ? null : isoDate(request.start!);
     final end = request.end == null ? null : isoDate(request.end!);
@@ -201,6 +206,8 @@ class ReportData {
               (selectedDias.isEmpty ||
                   selectedDias.contains(row['dia'].toString()));
         }).toList()..sort((a, b) {
+          final diaOrder = compareDias(cellText(a['dia']), cellText(b['dia']));
+          if (diaOrder != 0) return diaOrder;
           for (final field in ['production_date', 'party', 'job_number']) {
             final order = cellText(a[field]).compareTo(cellText(b[field]));
             if (order != 0) return order;
@@ -240,6 +247,17 @@ class ReportData {
   }
 
   List<ReportSection> _sections() {
+    if (request.kind == ReportKind.job) {
+      final jobId = request.jobs.keys.single;
+      return [
+        for (final dia in jobDias(jobId))
+          _section(
+            'DIA $dia',
+            jobProduction(jobId).where((line) => line.dia == dia),
+            totalLabel: 'DIA production total',
+          ),
+      ];
+    }
     if (request.jobs.isNotEmpty) {
       return [
         for (final job in request.jobs.entries)
@@ -300,10 +318,7 @@ class ReportData {
       ('Job Entry Date', dbDateLabel(first['job_date'])),
       ('Party Name', cellText(first['party'])),
       ('Yarn Details', cellText(first['yarn'])),
-      (
-        'DIA',
-        sortedDias(programs.map((row) => cellText(row['dia']))).join(', '),
-      ),
+      ('DIA', jobDias(jobId).join(', ')),
       (
         'Design',
         programs

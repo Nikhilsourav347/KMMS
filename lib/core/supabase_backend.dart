@@ -548,6 +548,18 @@ class SupabaseMill implements MillData, StaffOperations {
   );
 
   @override
+  Future<List<({String jobId, String dia})>> jobProgramDias() async => [
+    for (final row in await _pages(
+      (start, end) => client
+          .from('job_programs')
+          .select('job_id,dia')
+          .order('id')
+          .range(start, end),
+    ))
+      (jobId: row['job_id'] as String, dia: row['dia'].toString()),
+  ];
+
+  @override
   Future<RowData> productionSheet(
     String jobId,
     DateTime date,
@@ -583,7 +595,6 @@ class SupabaseMill implements MillData, StaffOperations {
     DateTime? end,
     Shift? shift,
     String? jobId,
-    String? partyId,
     String? dia,
   }) async =>
       await _rpc('ukm_report', {
@@ -591,7 +602,7 @@ class SupabaseMill implements MillData, StaffOperations {
             'p_end': end == null ? null : isoDate(end),
             'p_shift': shift?.name,
             'p_job': jobId,
-            'p_party': partyId,
+            'p_party': null,
             'p_dia': dia,
           })
           as RowData;
