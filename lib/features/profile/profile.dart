@@ -110,7 +110,6 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
         type: values[2],
         specifications: values[3],
       );
-      if (mounted) ref.invalidate(registeredMachinesProvider);
     },
   );
 
@@ -126,7 +125,6 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
     try {
       final deleted = await repository.removeMachine(machine['id']);
       if (mounted) {
-        ref.invalidate(registeredMachinesProvider);
         notify(
           context,
           deleted

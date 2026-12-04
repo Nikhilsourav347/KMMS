@@ -21,26 +21,16 @@ final _reportProvider = FutureProvider.autoDispose
       );
       final repository = ref.watch(repositoryProvider);
       final machines = filters.byDia
-          ? ref.watch(registeredMachinesProvider).value ?? const <RowData>[]
-          : const <RowData>[];
-
-      final RowData result;
-      if (filters.kind == ReportKind.range) {
-        result = await repository.rangeReport(
-          filters.start!,
-          filters.end!,
-          jobIds: filters.jobs.keys,
-          dias: filters.dias,
-        );
-      } else {
-        result = await repository.report(
-          start: filters.start,
-          end: filters.end,
-          jobId: filters.kind == ReportKind.job
-              ? filters.jobs.keys.single
-              : null,
-        );
-      }
+          ? ref
+                .watch(registeredMachinesProvider.future)
+                .onError((_, _) => const <RowData>[])
+          : Future.value(const <RowData>[]);
+      final result = await repository.rangeReport(
+        filters.start,
+        filters.end,
+        jobIds: filters.jobs.keys,
+        dias: filters.dias,
+      );
 
       final generated = DateTime.now().toUtc();
       final suffix = Random.secure()
@@ -53,24 +43,49 @@ final _reportProvider = FutureProvider.autoDispose
         result,
         generated: generated,
         reference: 'UKM-${generated.millisecondsSinceEpoch}-$suffix',
-        machines: machines,
+        machines: await machines,
       );
     });
 
-final _periodDiasProvider = FutureProvider.autoDispose
-    .family<List<String>, (DateTime, DateTime)>((ref, period) {
+typedef _OptionFilters = ({
+  DateTime? start,
+  DateTime? end,
+  String jobs,
+  String dias,
+  Shift? shift,
+  bool includeDates,
+});
+
+// NUL cannot occur in a PostgreSQL text value. A scalar key lets Riverpod
+// share the same options request across unrelated widget rebuilds.
+const _separator = '\u0000';
+
+final _optionsProvider = FutureProvider.autoDispose
+    .family<RowData, _OptionFilters>((ref, filters) {
       ref.watch(
         revisionsProvider(Dataset.production).select((update) => update.value),
       );
-      return ref.watch(repositoryProvider).reportDias(period.$1, period.$2);
-    });
-
-final _jobProgramDiasProvider =
-    FutureProvider.autoDispose<List<({String jobId, String dia})>>((ref) {
-      ref.watch(
-        revisionsProvider(Dataset.jobs).select((update) => update.value),
-      );
-      return ref.watch(repositoryProvider).jobProgramDias();
+      if (filters.start == null &&
+          filters.end == null &&
+          filters.jobs.isEmpty) {
+        ref.watch(
+          revisionsProvider(Dataset.machines).select((update) => update.value),
+        );
+      }
+      return ref
+          .watch(repositoryProvider)
+          .reportOptions(
+            start: filters.start,
+            end: filters.end,
+            jobIds: filters.jobs.isEmpty
+                ? const []
+                : filters.jobs.split(_separator),
+            dias: filters.dias.isEmpty
+                ? const []
+                : filters.dias.split(_separator),
+            shift: filters.shift,
+            includeDates: filters.includeDates,
+          );
     });
 
 enum _RangeMode {
@@ -81,19 +96,13 @@ enum _RangeMode {
   final String label;
 }
 
-enum _JobStatus {
-  ongoing('Ongoing'),
-  completed('Completed'),
-  archived('Archived');
+enum _JobDates {
+  all('All Dates'),
+  day('Specific Date'),
+  range('Date range');
 
-  const _JobStatus(this.label);
+  const _JobDates(this.label);
   final String label;
-
-  bool matches(RowData job) => switch (this) {
-    ongoing => job['archived_at'] == null && job['completed'] != true,
-    completed => job['completed'] == true,
-    archived => job['archived_at'] != null,
-  };
 }
 
 class ReportsScreen extends ConsumerStatefulWidget {
@@ -106,94 +115,78 @@ class ReportsScreen extends ConsumerStatefulWidget {
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   ReportKind kind = ReportKind.job;
   _RangeMode rangeMode = _RangeMode.job;
-  DateTime start = indiaToday();
-  DateTime end = indiaToday();
-  Shift? shift = Shift.morning;
-  String? jobDia;
-  String? jobId;
-  _JobStatus jobStatus = _JobStatus.ongoing;
-  Set<String> selections = {};
+  _JobDates jobDates = _JobDates.all;
+  DateTime? start, end;
+  Shift? shift;
+  Map<String, String> jobs = {};
+  Set<String> dias = {};
   bool showShiftBreakdown = false;
   ReportRequest? request;
 
+  bool get isRange => kind == ReportKind.range;
+  bool get isShift => kind == ReportKind.shift;
+  bool get isJob => kind == ReportKind.job;
+  bool get diaTables => isRange && rangeMode == _RangeMode.dia;
+  bool get useDias => isJob || diaTables;
+  bool get singleDate => isShift || (isJob && jobDates == _JobDates.day);
+  bool get dateRange => isRange || (isJob && jobDates == _JobDates.range);
+
+  ReportRequest _request() => ReportRequest(
+    kind: kind,
+    start: start,
+    end: singleDate ? start : end,
+    shift: isShift ? shift : null,
+    jobs: jobs,
+    dias: dias,
+    diaTables: diaTables,
+    showShiftBreakdown: showShiftBreakdown,
+  );
+
   void update(VoidCallback change) => setState(() {
     change();
-    if (kind == ReportKind.shift) {
-      final today = indiaToday();
-      if (start.isAfter(today)) start = today;
-      request = ReportRequest(
-        kind: kind,
-        start: start,
-        end: start,
-        shift: shift,
-      );
-    } else {
-      request = null;
-    }
+    request = isShift && start != null ? _request() : null;
   });
+
+  Future<void> _selectMultiple({
+    required String title,
+    required String allLabel,
+    required Map<String, String> choices,
+    required Set<String> selected,
+    required ValueChanged<Set<String>> onChanged,
+  }) async {
+    final result = await showDialog<Set<String>>(
+      context: context,
+      builder: (_) => _ReportSelectionsDialog(
+        title: title,
+        allLabel: allLabel,
+        options: choices,
+        selected: selected,
+      ),
+    );
+    if (mounted && result != null) update(() => onChanged(result));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final range = kind == ReportKind.range;
-    final jobReport = kind == ReportKind.job;
-    final shiftReport = kind == ReportKind.shift;
-    final rangeByJob = range && rangeMode == _RangeMode.job;
-    final useDias = range && rangeMode == _RangeMode.dia;
-    final validDates = !range || !start.isAfter(end);
-    final jobProgramDias = jobReport
-        ? ref.watch(_jobProgramDiasProvider)
-        : const AsyncData(<({String jobId, String dia})>[]);
-    final links = jobProgramDias.value ?? const [];
-    final jobDiaChoices = {
-      for (final dia in sortedDias(links.map((link) => link.dia))) dia: dia,
-    };
-    final hasSelectedDia = jobDiaChoices.containsKey(jobDia);
-    final matchingJobIds = {
-      for (final link in links)
-        if (link.dia == jobDia) link.jobId,
-    };
-    final jobs = rangeByJob || (jobReport && hasSelectedDia)
-        ? ref.watch(jobsProvider)
-        : const AsyncData(<RowData>[]);
-    final availableJobs = (jobs.value ?? const <RowData>[]).where((job) {
-      if (jobReport) {
-        return matchingJobIds.contains(job['id']) && jobStatus.matches(job);
-      }
-      return job['job_date'] == null ||
-          (job['job_date'] as String).compareTo(isoDate(end)) <= 0;
-    });
-    final jobChoices = {
-      for (final job in availableJobs)
-        job['id'] as String: job['job_number'] as String,
-    };
-    final pickedJob = availableJobs
-        .where((job) => job['id'] == jobId)
-        .firstOrNull;
-    final period = (start, end);
-    final active = useDias
-        ? ref.watch(activeDiasProvider)
-        : const AsyncData(<String>[]);
-    final historical = useDias && validDates
-        ? ref.watch(_periodDiasProvider(period))
-        : const AsyncData(<String>[]);
-    final diaChoices = {
-      for (final dia in sortedDias([...?active.value, ...?historical.value]))
-        dia: dia,
-    };
-    final choices = useDias ? diaChoices : jobChoices;
-    final selected = choices.keys.where(selections.contains).toSet();
+    final validDates = start == null || end == null || !start!.isAfter(end!);
+    final options = _optionsProvider((
+      start: validDates ? start : null,
+      end: validDates ? (singleDate ? start : end) : null,
+      jobs: (jobs.keys.toList()..sort()).join(_separator),
+      dias: sortedDias(dias).join(_separator),
+      shift: isShift ? shift : null,
+      includeDates: singleDate,
+    ));
+    final choices = ref.watch(options);
     final filters = request;
     final provider = filters == null ? null : _reportProvider(filters);
     final snapshot = provider == null ? null : ref.watch(provider);
     final canGenerate =
         validDates &&
-        (!jobReport ||
-            (pickedJob != null &&
-                !jobProgramDias.hasError &&
-                !jobs.hasError &&
-                !jobProgramDias.isLoading &&
-                !jobs.isLoading)) &&
-        (!range || selected.isNotEmpty) &&
+        (!singleDate || start != null) &&
+        (!dateRange || (start != null && end != null)) &&
+        choices.hasValue &&
+        !choices.hasError &&
         snapshot?.isLoading != true;
 
     return PageBody(
@@ -219,181 +212,192 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         update(() {
                           kind = option;
                           rangeMode = _RangeMode.job;
-                          jobDia = null;
-                          jobId = null;
-                          jobStatus = _JobStatus.ongoing;
-                          selections = {};
+                          jobDates = _JobDates.all;
+                          start = end = null;
+                          jobs = {};
+                          dias = {};
                         });
                       },
                     ),
                 ],
               ),
-              const SizedBox(height: 14),
-              if (!jobReport)
-                Wrap(
-                  spacing: 9,
-                  runSpacing: 9,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    DateField(
-                      range ? 'From Date' : 'Production Date',
-                      start,
-                      (date) => update(() => start = date),
-                      last: range ? null : indiaToday(),
-                    ),
-                    if (range)
-                      DateField(
-                        'To Date',
-                        end,
-                        (date) => update(() => end = date),
-                      ),
-                    if (shiftReport)
-                      SegmentedButton<Shift?>(
-                        segments: [
-                          for (final value in Shift.values)
-                            ButtonSegment(
-                              value: value,
-                              label: Text(value.label),
-                            ),
-                          const ButtonSegment(value: null, label: Text('Both')),
-                        ],
-                        selected: {shift},
-                        onSelectionChanged: (value) =>
-                            update(() => shift = value.single),
-                      ),
-                  ],
-                ),
-              if (!validDates) ...[
-                const SizedBox(height: 8),
-                const Notice('From Date must be on or before To Date.'),
-              ],
-              if (range) ...[
-                const SizedBox(height: 10),
+              if (isRange)
                 Wrap(
                   spacing: 8,
-                  runSpacing: 6,
                   children: [
                     for (final mode in _RangeMode.values)
                       ChoiceChip(
                         label: Text(mode.label),
                         selected: rangeMode == mode,
                         onSelected: (_) {
-                          if (rangeMode == mode) return;
+                          if (mode == rangeMode) return;
                           update(() {
                             rangeMode = mode;
-                            selections = {};
+                            dias = {};
                           });
                         },
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                if (rangeByJob && (jobs.isLoading || jobs.hasError))
-                  loadView(
-                    jobs,
-                    (_) => const SizedBox.shrink(),
-                    () => ref.invalidate(jobsProvider),
-                  ),
-                if (useDias && (historical.hasError || active.hasError))
-                  Notice(
-                    'Some DIA options could not be loaded.',
-                    action: TextButton(
-                      onPressed: () {
-                        ref.invalidate(_periodDiasProvider(period));
-                        ref.invalidate(registeredMachinesProvider);
-                      },
-                      child: const Text('Retry'),
+              if (isJob)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final dates in _JobDates.values)
+                      ChoiceChip(
+                        label: Text(dates.label),
+                        selected: jobDates == dates,
+                        onSelected: (_) {
+                          if (jobDates == dates) return;
+                          update(() {
+                            jobDates = dates;
+                            start = end = null;
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 8),
+              if (dateRange)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    DateField(
+                      'From Date',
+                      start,
+                      (date) => update(() => start = date),
+                      last: indiaToday(),
                     ),
-                  ),
+                    DateField(
+                      'To Date',
+                      end,
+                      (date) => update(() => end = date),
+                      last: indiaToday(),
+                    ),
+                  ],
+                ),
+              if (!validDates)
+                const Notice('From Date must be on or before To Date.'),
+              if (isShift)
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.search, size: 19),
-                    label: Text(
-                      useDias ? 'Select DIA identifiers' : 'Select job numbers',
-                    ),
-                    onPressed: !validDates || choices.isEmpty
-                        ? null
-                        : () async {
-                            final result = await showDialog<Set<String>>(
-                              context: context,
-                              builder: (_) => _ReportSelectionsDialog(
-                                byDia: useDias,
-                                options: choices,
-                                selected: selected,
-                              ),
-                            );
-                            if (mounted && result != null) {
-                              update(() => selections = result);
-                            }
-                          },
-                  ),
-                ),
-                if (selected.isNotEmpty)
-                  Text(
-                    selected.map((key) => choices[key]!).join(', '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-              if (jobReport) ...[
-                loadView(
-                  jobProgramDias,
-                  (_) => jobDiaChoices.isEmpty
-                      ? const Notice('No job program DIAs are available.')
-                      : SearchPicker(
-                          label: 'Select DIA',
-                          value: hasSelectedDia ? jobDia : null,
-                          options: jobDiaChoices,
-                          onChanged: (value) {
-                            if (jobDia == value) return;
-                            update(() {
-                              jobDia = value;
-                              jobId = null;
-                            });
-                          },
-                        ),
-                  () => ref.invalidate(_jobProgramDiasProvider),
-                ),
-                if (hasSelectedDia && !jobProgramDias.hasError) ...[
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final status in _JobStatus.values)
-                        ChoiceChip(
-                          label: Text(status.label),
-                          selected: jobStatus == status,
-                          onSelected: (_) {
-                            if (jobStatus == status) return;
-                            update(() {
-                              jobStatus = status;
-                              jobId = null;
-                            });
-                          },
-                        ),
+                  child: SegmentedButton<Shift?>(
+                    segments: [
+                      for (final value in Shift.values)
+                        ButtonSegment(value: value, label: Text(value.label)),
+                      const ButtonSegment(value: null, label: Text('Both')),
                     ],
+                    selected: {shift},
+                    onSelectionChanged: (value) =>
+                        update(() => shift = value.single),
                   ),
-                  loadView(
-                    jobs,
-                    (_) => jobChoices.isEmpty
-                        ? Notice(
-                            'No ${jobStatus.label.toLowerCase()} jobs for DIA $jobDia.',
-                          )
-                        : SearchPicker(
-                            label: 'Select job number',
-                            value: pickedJob == null ? null : jobId,
-                            options: jobChoices,
-                            onChanged: (value) => update(() => jobId = value),
+                ),
+              loadView(choices, (data) {
+                final availableJobs = {
+                  for (final row in rows(data['jobs']))
+                    row['id'] as String: cellText(row['job_number']),
+                };
+                final jobChoices = {...jobs, ...availableJobs};
+                final availableDias = (data['dias'] as List? ?? const [])
+                    .cast<String>();
+                final diaChoices = {
+                  for (final dia in sortedDias([...dias, ...availableDias]))
+                    dia: dia,
+                };
+                final dates = {
+                  for (final date
+                      in (data['dates'] as List? ?? const []).cast<String>())
+                    DateTime.parse(date),
+                };
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (useDias)
+                      if (isJob)
+                        SearchPicker(
+                          label: 'Select DIA',
+                          value: dias.firstOrNull ?? '',
+                          options: {'': 'All DIA', ...diaChoices},
+                          allowClear: false,
+                          onChanged: (value) => update(
+                            () => dias = {
+                              if (value != null && value.isNotEmpty) value,
+                            },
                           ),
-                    () => ref.invalidate(jobsProvider),
-                  ),
-                ],
-                if (pickedJob != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text('Party · ${pickedJob['party']}'),
-                  ),
-                const SizedBox(height: 16),
+                        )
+                      else
+                        _MultipleReportFilter(
+                          label: dias.isEmpty
+                              ? 'All DIA'
+                              : sortedDias(dias).join(', '),
+                          onPressed: () => _selectMultiple(
+                            title: 'Select DIA identifiers',
+                            allLabel: 'All DIA',
+                            choices: diaChoices,
+                            selected: dias,
+                            onChanged: (value) => dias = value,
+                          ),
+                        ),
+                    if (isRange)
+                      _MultipleReportFilter(
+                        label: jobs.isEmpty
+                            ? 'All Jobs'
+                            : jobs.keys.map((id) => jobChoices[id]).join(', '),
+                        onPressed: () => _selectMultiple(
+                          title: 'Select job numbers',
+                          allLabel: 'All Jobs',
+                          choices: jobChoices,
+                          selected: jobs.keys.toSet(),
+                          onChanged: (value) => jobs = {
+                            for (final id in value) id: jobChoices[id]!,
+                          },
+                        ),
+                      )
+                    else
+                      SearchPicker(
+                        label: 'Select job number',
+                        value: jobs.keys.firstOrNull ?? '',
+                        options: {'': 'All Jobs', ...jobChoices},
+                        allowClear: false,
+                        onChanged: (value) => update(
+                          () => jobs = {
+                            if (value != null && value.isNotEmpty)
+                              value: jobChoices[value]!,
+                          },
+                        ),
+                      ),
+                    if (singleDate)
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          DateField(
+                            'Production Date',
+                            start,
+                            (date) => update(() => start = date),
+                            last: indiaToday(),
+                            availableDates: dates,
+                          ),
+                          if (start != null)
+                            IconButton(
+                              tooltip: 'Clear production date',
+                              onPressed: () => update(() => start = null),
+                              icon: const Icon(Icons.close),
+                            ),
+                        ],
+                      ),
+                    if (singleDate && dates.isEmpty)
+                      const Notice('No production dates match these filters.'),
+                    if (availableJobs.isEmpty &&
+                        (start != null || end != null || dias.isNotEmpty) &&
+                        validDates)
+                      const Notice('No job numbers match these filters.'),
+                  ],
+                );
+              }, () => ref.invalidate(options)),
+              if (isJob) ...[
+                const SizedBox(height: 8),
                 Text(
                   'Report Display Options',
                   style: Theme.of(context).textTheme.titleSmall,
@@ -408,31 +412,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       update(() => showShiftBreakdown = value ?? false),
                 ),
               ],
-              if (range) const SizedBox(height: 16),
-              if (!shiftReport)
+              if (!isShift)
                 Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton.icon(
                     icon: const Icon(Icons.summarize_outlined),
                     label: const Text('Generate Report'),
-                    onPressed: !canGenerate
-                        ? null
-                        : () => setState(() {
-                            request = ReportRequest(
-                              kind: kind,
-                              start: jobReport ? null : start,
-                              end: range ? end : null,
-                              jobs: {
-                                if (jobReport) jobId!: jobChoices[jobId]!,
-                                if (rangeByJob)
-                                  for (final key in selected)
-                                    key: jobChoices[key]!,
-                              },
-                              dias: useDias ? selected : const [],
-                              showShiftBreakdown:
-                                  jobReport && showShiftBreakdown,
-                            );
-                          }),
+                    onPressed: canGenerate
+                        ? () => setState(() => request = _request())
+                        : null,
                   ),
                 ),
             ],
@@ -449,14 +437,28 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 }
 
+class _MultipleReportFilter extends StatelessWidget {
+  const _MultipleReportFilter({required this.label, required this.onPressed});
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+    icon: const Icon(Icons.search, size: 19),
+    label: Text(label, overflow: TextOverflow.ellipsis),
+    onPressed: onPressed,
+  );
+}
+
 class _ReportSelectionsDialog extends StatefulWidget {
   const _ReportSelectionsDialog({
-    required this.byDia,
+    required this.title,
+    required this.allLabel,
     required this.options,
     required this.selected,
   });
 
-  final bool byDia;
+  final String title, allLabel;
   final Map<String, String> options;
   final Set<String> selected;
 
@@ -475,9 +477,7 @@ class _ReportSelectionsDialogState extends State<_ReportSelectionsDialog> {
         .where((option) => option.value.toLowerCase().contains(query))
         .toList();
     return AlertDialog(
-      title: Text(
-        widget.byDia ? 'Select DIA identifiers' : 'Select job numbers',
-      ),
+      title: Text(widget.title),
       content: SizedBox(
         width: 440,
         height: 335,
@@ -491,18 +491,10 @@ class _ReportSelectionsDialogState extends State<_ReportSelectionsDialog> {
               onChanged: (value) =>
                   setState(() => query = value.trim().toLowerCase()),
             ),
-            Wrap(
-              children: [
-                TextButton(
-                  onPressed: () =>
-                      setState(() => selected.addAll(widget.options.keys)),
-                  child: Text(widget.byDia ? 'Select All DIA' : 'Select All'),
-                ),
-                TextButton(
-                  onPressed: () => setState(selected.clear),
-                  child: const Text('Clear Selection'),
-                ),
-              ],
+            CheckboxListTile(
+              title: Text(widget.allLabel),
+              value: selected.isEmpty,
+              onChanged: (_) => setState(selected.clear),
             ),
             Expanded(
               child: matching.isEmpty
@@ -570,29 +562,30 @@ class _ReportResult extends StatelessWidget {
             ),
           ),
         ),
-        if (data.request.kind == ReportKind.job) ...[
+        for (final (index, section) in data.sections.indexed) ...[
           const SizedBox(height: 12),
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Job ${data.request.jobs.values.single}',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                for (final (label, value) in data.jobDetails(
-                  data.request.jobs.keys.single,
-                  data.period,
-                ))
-                  Text('$label · $value'),
-              ],
+          if (section.jobId case final String id
+              when index == 0 || data.sections[index - 1].jobId != id)
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Job ${data.jobs[id]}',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  for (final (label, value) in data.jobDetails(
+                    id,
+                    data
+                        .jobProduction(id)
+                        .fold(0, (total, row) => total + row.quantity),
+                  ))
+                    Text('$label · $value'),
+                ],
+              ),
             ),
-          ),
-        ],
-        for (final section in data.sections) ...[
-          const SizedBox(height: 12),
           _ReportTable(
-            key: ValueKey(section.title),
+            key: ValueKey((section.jobId, section.title)),
             section: section,
             columns: data.columns,
             numericFrom: ReportData.identityHeaders.length + 2,

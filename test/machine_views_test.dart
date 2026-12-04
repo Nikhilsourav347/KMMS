@@ -53,12 +53,15 @@ class _MachineData implements MillData {
   final records = <RowData>[];
   final legacyBookings = <int, Set<String>>{};
   final statusEvents = StreamController<MachineStatusUpdate?>.broadcast();
+  final registryEvents = StreamController<int>.broadcast();
   Completer<List<RowData>>? nextRead;
   Completer<void>? nextWrite;
   int writes = 0;
 
   @override
-  Stream<int> updates(Dataset dataset) => const Stream.empty();
+  Stream<int> updates(Dataset dataset) => dataset == Dataset.machines
+      ? registryEvents.stream
+      : const Stream.empty();
   @override
   Stream<MachineStatusUpdate?> get machineStatusUpdates => statusEvents.stream;
   @override
@@ -93,6 +96,7 @@ class _MachineData implements MillData {
       'type': type,
       'specifications': specifications,
     });
+    registryEvents.add(records.length);
   }
 
   @override
@@ -124,6 +128,12 @@ class _BookingData extends _MachineData implements StaffOperations {
   _BookingData(super.role) : super(machines: 1);
   RowData? booking;
   final writesWithVersions = <(String?, bool)>[];
+  final scheduleEvents = StreamController<int>.broadcast();
+
+  @override
+  Stream<int> updates(Dataset dataset) => dataset == Dataset.schedule
+      ? scheduleEvents.stream
+      : super.updates(dataset);
 
   @override
   Future<List<RowData>> bookings(DateTime first, DateTime last) async => [
@@ -150,6 +160,7 @@ class _BookingData extends _MachineData implements StaffOperations {
             'remarks': remarks,
             'updated_at': 'version-${writesWithVersions.length}',
           };
+    scheduleEvents.add(writesWithVersions.length);
   }
 
   @override
@@ -181,6 +192,7 @@ void main() {
     ) async {
       final store = _BookingData(role);
       addTearDown(store.statusEvents.close);
+      addTearDown(store.scheduleEvents.close);
       await _show(tester, store, ScheduleScreen(role: role));
       final today = indiaToday();
       final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
@@ -595,6 +607,7 @@ void main() {
     'admin profile blocks show the column register and require a DIA',
     (tester) async {
       final repository = _MachineData(StaffRole.admin, machines: 0);
+      addTearDown(repository.registryEvents.close);
       await _show(tester, repository, ProfileScreen(logout: () async {}));
       expect(find.text('Profile details'), findsOneWidget);
       expect(find.text('Account settings'), findsOneWidget);

@@ -47,7 +47,6 @@ class _InboxState extends ConsumerState<_Inbox> {
     setState(() => busy = true);
     try {
       await widget.operations.markRead(id: id, through: through);
-      if (mounted) ref.invalidate(inboxProvider);
     } catch (error) {
       if (mounted) notify(context, friendlyError(error));
     } finally {

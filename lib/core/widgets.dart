@@ -169,16 +169,18 @@ class DateField extends StatelessWidget {
     super.key,
     this.first,
     this.last,
+    this.availableDates,
   });
   final String label;
   final DateTime? value;
   final ValueChanged<DateTime>? onChanged;
   final DateTime? first;
   final DateTime? last;
+  final Set<DateTime>? availableDates;
 
   @override
   Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: onChanged == null
+    onPressed: onChanged == null || availableDates?.isEmpty == true
         ? null
         : () async {
             final low = first ?? DateTime(2000);
@@ -186,15 +188,23 @@ class DateField extends StatelessWidget {
             var initial = value ?? indiaToday();
             if (initial.isBefore(low)) initial = low;
             if (initial.isAfter(high)) initial = high;
+            final available = availableDates
+                ?.where((day) => !day.isBefore(low) && !day.isAfter(high))
+                .toSet();
+            if (available != null) {
+              if (available.isEmpty) return;
+              if (!available.contains(initial)) initial = available.first;
+            }
             final date = await showDatePicker(
               context: context,
               initialDate: initial,
               firstDate: low,
               lastDate: high,
               currentDate: indiaToday(),
+              selectableDayPredicate: available?.contains,
               helpText: label,
             );
-            if (date != null) onChanged!(date);
+            if (context.mounted && date != null) onChanged!(date);
           },
     icon: const Icon(Icons.calendar_today_outlined, size: 17),
     label: Text(value == null ? label : '$label · ${prettyDate(value!)}'),

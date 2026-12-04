@@ -27,7 +27,6 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       builder: (_) => _JobEditor(job: job),
     );
     if (saved == true && mounted) {
-      ref.invalidate(jobsProvider);
       notify(context, job == null ? 'Job created.' : 'Job updated.');
     }
   }
@@ -46,7 +45,6 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       if (!mounted || !approved) return;
       final archived = await operations.removeJob(job);
       if (mounted) {
-        ref.invalidate(jobsProvider);
         notify(
           context,
           archived ? 'Job archived. Its history was kept.' : 'Job deleted.',
@@ -192,64 +190,49 @@ Future<void> showJobDetails(BuildContext context, RowData job) =>
       builder: (_) => _JobDetails(job: job),
     );
 
-class _JobDetails extends ConsumerStatefulWidget {
+class _JobDetails extends ConsumerWidget {
   const _JobDetails({required this.job});
   final RowData job;
-  @override
-  ConsumerState<_JobDetails> createState() => _JobDetailsState();
-}
-
-class _JobDetailsState extends ConsumerState<_JobDetails> {
-  Future<List<RowData>> _programs() async {
-    if (widget.job['deleted'] == true) return rows(widget.job['programs']);
-    final programs = await ref
-        .read(repositoryProvider)
-        .programs(widget.job['id'] as String);
-    return programs.isEmpty ? rows(widget.job['programs']) : programs;
-  }
-
-  late Future<List<RowData>> details = _programs();
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text('Job ${widget.job['job_number']}'),
-    content: SizedBox(
-      width: 555,
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '${widget.job['party']} · ${dbDateLabel(widget.job['job_date'])}',
-            ),
-            Text('Yarn · ${widget.job['yarn']}'),
-            Text(
-              'Status · ${widget.job['deleted'] == true
-                  ? 'Deleted'
-                  : widget.job['archived_at'] != null
-                  ? 'Archived'
-                  : widget.job['completed'] == true
-                  ? 'Completed'
-                  : 'Pending'}',
-            ),
-            const SizedBox(height: 12),
-            FutureBuilder<List<RowData>>(
-              future: details,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Notice(
-                    friendlyError(snapshot.error!),
-                    action: TextButton(
-                      onPressed: () => setState(() => details = _programs()),
-                      child: const Text('Retry'),
-                    ),
-                  );
-                }
-                if (!snapshot.hasData) return const LinearProgressIndicator();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = job['id'] as String;
+    final deleted = job['deleted'] == true;
+    final liveJobs = deleted ? null : ref.watch(jobsProvider).value;
+    final current = liveJobs?.where((row) => row['id'] == id).firstOrNull;
+    final gone = deleted || (liveJobs != null && current == null);
+    final summary = {...job, ...?current};
+    final provider = programsProvider(id);
+    final details = gone
+        ? AsyncData(rows(job['programs']))
+        : ref.watch(provider);
+    final status = gone
+        ? 'Deleted'
+        : summary['archived_at'] != null
+        ? 'Archived'
+        : summary['completed'] == true
+        ? 'Completed'
+        : 'Pending';
+    return AlertDialog(
+      title: Text('Job ${summary['job_number']}'),
+      content: SizedBox(
+        width: 555,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${summary['party']} · ${dbDateLabel(summary['job_date'])}'),
+              Text('Yarn · ${summary['yarn']}'),
+              Text('Status · $status'),
+              const SizedBox(height: 12),
+              loadView(details, (programs) {
+                final ordered = [
+                  ...(programs.isEmpty ? rows(job['programs']) : programs),
+                ]..sort(compareProgramDias);
                 return Column(
                   children: [
-                    for (final p in snapshot.data!)
+                    for (final p in ordered)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(
@@ -263,19 +246,19 @@ class _JobDetailsState extends ConsumerState<_JobDetails> {
                       ),
                   ],
                 );
-              },
-            ),
-          ],
+              }, () => ref.invalidate(provider)),
+            ],
+          ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Close'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
 }
 
 class _ProgramDraft {
@@ -455,6 +438,11 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
   Widget build(BuildContext context) {
     final catalog = ref.watch(activeDiasProvider);
     final active = catalog.value ?? const <String>[];
+    final orderedPrograms = programs.indexed.toList()
+      ..sort((a, b) {
+        final dia = compareDias(a.$2.dia, b.$2.dia);
+        return dia != 0 ? dia : a.$1.compareTo(b.$1);
+      });
     return PopScope(
       canPop: !busy,
       child: AlertDialog(
@@ -551,7 +539,7 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
                           const Notice(
                             'No active machines with a DIA are registered.',
                           ),
-                        for (final (index, program) in programs.indexed)
+                        for (final (index, program) in orderedPrograms)
                           Padding(
                             key: ObjectKey(program),
                             padding: const EdgeInsets.only(bottom: 12),

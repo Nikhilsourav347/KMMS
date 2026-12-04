@@ -221,6 +221,8 @@ class SupabaseMill implements MillData, StaffOperations {
   late final StreamSubscription<AuthState> _session;
   RealtimeChannel? _channel;
   int _revision = 0;
+  Timer? _revisionBatch;
+  final _pendingChanges = <Dataset>{};
 
   @override
   Stream<int> updates(Dataset dataset) => _changes.stream
@@ -232,11 +234,16 @@ class SupabaseMill implements MillData, StaffOperations {
       _machineStatuses.stream;
 
   void _changed(Iterable<Dataset> datasets) {
-    if (!_changes.isClosed) {
-      for (final dataset in datasets) {
+    if (_changes.isClosed) return;
+    _pendingChanges.addAll(datasets);
+    // Multi-row writes and their local/realtime signals share one refresh.
+    _revisionBatch ??= Timer(const Duration(milliseconds: 75), () {
+      _revisionBatch = null;
+      for (final dataset in _pendingChanges) {
         _changes.add((dataset, ++_revision));
       }
-    }
+      _pendingChanges.clear();
+    });
   }
 
   void _machineStatusChanged([MachineStatusUpdate? update]) {
@@ -260,7 +267,7 @@ class SupabaseMill implements MillData, StaffOperations {
       case 'machine_status' || 'machine_status_history':
         _machineStatusChanged();
       case 'machines':
-        _changed([Dataset.machines, Dataset.schedule]);
+        _changed([Dataset.machines]);
         _machineStatusChanged();
       case 'schedules':
         _changed([Dataset.schedule]);
@@ -295,11 +302,14 @@ class SupabaseMill implements MillData, StaffOperations {
         event: PostgresChangeEvent.all,
         schema: 'public',
         table: table,
-        callback: (payload) => _recordChanged(table, payload),
+        callback: (payload) {
+          if (identical(_channel, channel)) _recordChanged(table, payload);
+        },
       );
     }
     channel.subscribe((status, _) {
-      if (status == RealtimeSubscribeStatus.subscribed) {
+      if (identical(_channel, channel) &&
+          status == RealtimeSubscribeStatus.subscribed) {
         _changed(Dataset.values);
         _machineStatusChanged();
       }
@@ -313,6 +323,8 @@ class SupabaseMill implements MillData, StaffOperations {
     final channel = _channel;
     _channel = null;
     if (channel != null) await client.removeChannel(channel);
+    _revisionBatch?.cancel();
+    _revisionBatch = null;
     await _changes.close();
     await _machineStatuses.close();
   }
@@ -368,13 +380,13 @@ class SupabaseMill implements MillData, StaffOperations {
       'p_type': type,
       'p_specifications': specifications,
     },
-    [Dataset.machines, Dataset.schedule],
+    [Dataset.machines],
   );
 
   @override
   Future<bool> removeMachine(int id) async {
     final deleted = await _rpc('ukm_remove_machine', {'p_id': id}) == true;
-    _changed([Dataset.machines, Dataset.schedule]);
+    _changed([Dataset.machines]);
     _machineStatusChanged();
     return deleted;
   }
@@ -548,18 +560,6 @@ class SupabaseMill implements MillData, StaffOperations {
   );
 
   @override
-  Future<List<({String jobId, String dia})>> jobProgramDias() async => [
-    for (final row in await _pages(
-      (start, end) => client
-          .from('job_programs')
-          .select('job_id,dia')
-          .order('id')
-          .range(start, end),
-    ))
-      (jobId: row['job_id'] as String, dia: row['dia'].toString()),
-  ];
-
-  @override
   Future<RowData> productionSheet(
     String jobId,
     DateTime date,
@@ -608,26 +608,36 @@ class SupabaseMill implements MillData, StaffOperations {
           as RowData;
 
   @override
-  Future<List<String>> reportDias(DateTime start, DateTime end) async =>
-      (await _rpc('ukm_report_dias', {
-                'p_start': isoDate(start),
-                'p_end': isoDate(end),
-              })
-              as List)
-          .cast<String>();
-
-  @override
   Future<RowData> rangeReport(
-    DateTime start,
-    DateTime end, {
+    DateTime? start,
+    DateTime? end, {
     required Iterable<String> jobIds,
     required Iterable<String> dias,
   }) async =>
       await _rpc('ukm_report_selection', {
-            'p_start': isoDate(start),
-            'p_end': isoDate(end),
+            'p_start': start == null ? null : isoDate(start),
+            'p_end': end == null ? null : isoDate(end),
             'p_jobs': jobIds.isEmpty ? null : jobIds.toList(),
             'p_dias': dias.isEmpty ? null : dias.toList(),
+          })
+          as RowData;
+
+  @override
+  Future<RowData> reportOptions({
+    DateTime? start,
+    DateTime? end,
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+    Shift? shift,
+    required bool includeDates,
+  }) async =>
+      await _rpc('ukm_report_options', {
+            'p_start': start == null ? null : isoDate(start),
+            'p_end': end == null ? null : isoDate(end),
+            'p_jobs': jobIds.isEmpty ? null : jobIds.toList(),
+            'p_dias': dias.isEmpty ? null : dias.toList(),
+            'p_shift': shift?.name,
+            'p_dates': includeDates,
           })
           as RowData;
 }

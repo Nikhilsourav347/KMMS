@@ -44,7 +44,10 @@ final registeredMachinesProvider = FutureProvider.autoDispose<List<RowData>>((
   ref.watch(
     revisionsProvider(Dataset.machines).select((update) => update.value),
   );
-  return ref.watch(repositoryProvider).registeredMachines();
+  return ref
+      .watch(repositoryProvider)
+      .registeredMachines()
+      .then((machines) => [...machines]..sort(compareMachineDias));
 });
 
 final activeDiasProvider = Provider.autoDispose<AsyncValue<List<String>>>(
@@ -59,6 +62,14 @@ final jobsProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
   ref.watch(revisionsProvider(Dataset.jobs).select((update) => update.value));
   return ref.watch(repositoryProvider).jobs();
 });
+
+final programsProvider = FutureProvider.autoDispose
+    .family<List<RowData>, String>((ref, jobId) {
+      ref.watch(
+        revisionsProvider(Dataset.jobs).select((update) => update.value),
+      );
+      return ref.watch(repositoryProvider).programs(jobId);
+    });
 
 typedef MachineScheduleRow = ({RowData machine, Set<String> bookedDates});
 
@@ -116,7 +127,6 @@ abstract interface class MillData {
   });
   Future<List<RowData>> jobs();
   Future<List<RowData>> programs(String jobId);
-  Future<List<({String jobId, String dia})>> jobProgramDias();
   Future<RowData> productionSheet(String jobId, DateTime date, Shift shift);
   Future<void> saveProduction(
     String jobId,
@@ -131,11 +141,18 @@ abstract interface class MillData {
     String? jobId,
     String? dia,
   });
-  Future<List<String>> reportDias(DateTime start, DateTime end);
   Future<RowData> rangeReport(
-    DateTime start,
-    DateTime end, {
+    DateTime? start,
+    DateTime? end, {
     required Iterable<String> jobIds,
     required Iterable<String> dias,
+  });
+  Future<RowData> reportOptions({
+    DateTime? start,
+    DateTime? end,
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+    Shift? shift,
+    required bool includeDates,
   });
 }

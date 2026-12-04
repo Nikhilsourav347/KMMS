@@ -19,7 +19,9 @@ String? machineDiaValue(RowData? machine) =>
 
 final _diaParts = RegExp(r'[0-9]+|[^0-9]+');
 
-int compareDias(String a, String b) {
+int compareDias(String? a, String? b) {
+  if (a == null) return b == null ? 0 : 1;
+  if (b == null) return -1;
   final left = _diaParts.allMatches(a.toLowerCase()).iterator;
   final right = _diaParts.allMatches(b.toLowerCase()).iterator;
   while (left.moveNext()) {
@@ -36,6 +38,21 @@ int compareDias(String a, String b) {
 
 List<String> sortedDias(Iterable<String> values) =>
     values.toSet().toList()..sort(compareDias);
+
+int compareMachineDias(RowData a, RowData b) {
+  final dia = compareDias(machineDiaValue(a), machineDiaValue(b));
+  if (dia != 0) return dia;
+  final name = cellText(a['name']).compareTo(cellText(b['name']));
+  return name != 0
+      ? name
+      : (a['id'] as int? ?? 0).compareTo(b['id'] as int? ?? 0);
+}
+
+int compareProgramDias(RowData a, RowData b) {
+  final dia = compareDias(a['dia']?.toString(), b['dia']?.toString());
+  if (dia != 0) return dia;
+  return (a['position'] as num? ?? 0).compareTo(b['position'] as num? ?? 0);
+}
 
 String machineDiaLabel(RowData machine) {
   final dia = machineDiaValue(machine);

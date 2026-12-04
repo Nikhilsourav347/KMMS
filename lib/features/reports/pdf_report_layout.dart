@@ -87,7 +87,7 @@ class PdfReportLayout {
         (
           title: null,
           details: const [],
-          tables: [for (final dia in request.dias) _dailyTable(dia)],
+          tables: [for (final dia in report.dias) _dailyTable(dia)],
           totals: const [],
         ),
       ];
@@ -109,7 +109,7 @@ class PdfReportLayout {
       ];
     }
     return [
-      for (final job in request.jobs.entries) _jobSection(job.key, job.value),
+      for (final job in report.jobs.entries) _jobSection(job.key, job.value),
     ];
   }
 
@@ -132,11 +132,8 @@ class PdfReportLayout {
       title: 'Job $number',
       details: [
         for (final (label, value) in report.jobDetails(id, total))
-          if (!const {
-            'Design',
-            'Loop Length',
-            'Job Completion Status',
-          }.contains(label))
+          if (!label.startsWith('Job Completion') &&
+              !const {'Design', 'Loop Length'}.contains(label))
             (label, value),
         for (final dia in dias)
           for (final MapEntry(key: (design, loop), value: positions)
@@ -153,7 +150,12 @@ class PdfReportLayout {
             'Total Ordered Quantity',
             programs.fold(0, (sum, p) => sum + grams(p['ordered_kg'])),
           ),
-          ('Total Produced Quantity', total),
+          (
+            request.end == null
+                ? 'Total Produced Quantity'
+                : 'Production in selected period',
+            total,
+          ),
           (
             'Remaining Job Balance',
             programs.fold(0, (sum, p) => sum + grams(p['balance_kg'])),

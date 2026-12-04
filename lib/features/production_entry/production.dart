@@ -44,10 +44,12 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   String? jobId;
   Future<RowData>? details;
   bool busy = false;
+  bool remoteChanges = false;
   @override
   bool get wantKeepAlive => true;
 
   void _read() {
+    remoteChanges = false;
     _sheetKey = GlobalKey<_SheetState>();
     final id = jobId;
     details = id == null || date == null || shift == null
@@ -69,7 +71,6 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
           .read(repositoryProvider)
           .saveProduction(jobId!, date!, shift!, changes);
       if (mounted) {
-        ref.invalidate(jobsProvider);
         setState(_read);
         notify(context, 'Production saved.');
       }
@@ -107,10 +108,10 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
     ref.listen(
       revisionsProvider(Dataset.production).select((update) => update.value),
       (_, revision) {
-        if (revision != null &&
-            !busy &&
-            details != null &&
-            _sheetKey.currentState?.changed != true) {
+        if (revision == null || details == null) return;
+        if (busy || _sheetKey.currentState?.changed == true) {
+          if (!remoteChanges) setState(() => remoteChanges = true);
+        } else {
           setState(_read);
         }
       },
@@ -172,6 +173,14 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
             ],
           ),
         ),
+        if (remoteChanges)
+          Notice(
+            'Job or production data changed while this draft was open.',
+            action: TextButton(
+              onPressed: busy ? null : () => _changeFilters(() {}),
+              child: const Text('Reload'),
+            ),
+          ),
         if (details == null)
           const Notice(
             'Select the production date, shift and job to load its programs.',
@@ -320,6 +329,9 @@ class _SheetState extends State<_Sheet> {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     Text('Yarn · ${widget.job['yarn']}'),
+                    Text(
+                      widget.job['completed'] == true ? 'Completed' : 'Pending',
+                    ),
                   ],
                 ),
               ),
@@ -552,7 +564,6 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
         );
       }
       if (mounted) {
-        ref.invalidate(_entriesProvider((start, end, shift, jobId)));
         notify(
           context,
           delete ? 'Production entry deleted.' : 'Production entry updated.',
@@ -658,6 +669,21 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
                 ? dbDateLabel(entry[field])
                 : entry[field] as String;
             (grouped[title] ??= []).add(entry);
+          }
+          for (final group in grouped.values) {
+            group.sort((a, b) {
+              final dia = compareDias(
+                a['dia']?.toString(),
+                b['dia']?.toString(),
+              );
+              if (dia != 0) return dia;
+              final day = cellText(
+                a['production_date'],
+              ).compareTo(cellText(b['production_date']));
+              return day != 0
+                  ? day
+                  : cellText(a['id']).compareTo(cellText(b['id']));
+            });
           }
           return Panel(
             padding: const EdgeInsets.all(10),

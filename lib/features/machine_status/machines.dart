@@ -106,7 +106,8 @@ class _MachineDayController extends Notifier<_MachineDay> {
           _machines
             ..clear()
             ..addAll(next);
-          final ids = next.keys.toList();
+          final ids = next.keys.toList()
+            ..sort((a, b) => compareMachineDias(next[a]!, next[b]!));
           final cards = {for (final id in ids) id: _card(id)};
           if (!listEquals(state.ids.value, ids) ||
               !mapEquals(state.cards, cards)) {

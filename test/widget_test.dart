@@ -22,11 +22,21 @@ import 'package:ukm/features/reports/report_model.dart';
 class _ProductionFixture implements MillData {
   final entries = <Shift, Map<String, Object?>>{};
   final registryChanges = StreamController<int>.broadcast();
+  final productionChanges = StreamController<int>.broadcast();
+  final notificationChanges = StreamController<int>.broadcast();
+  int revision = 0;
   final dias = ['24', '26', '30A', '30A'];
   List<RowData> savedPrograms = [];
   final reportCalls = <(DateTime?, DateTime?, Shift?, String?, String?)>[];
-  final rangeReportCalls = <(DateTime, DateTime, List<String>, List<String>)>[];
+  final rangeReportCalls =
+      <(DateTime?, DateTime?, List<String>, List<String>)>[];
   final extraReportJobs = <RowData>[];
+  final datesByJob = <String, Set<DateTime>>{};
+  final testJob = <String, dynamic>{
+    'id': 'test',
+    'job_number': 'QA-024',
+    'party': 'Fixture party',
+  };
   final programDias = <({String jobId, String dia})>[
     (jobId: 'test', dia: '30A'),
   ];
@@ -34,9 +44,21 @@ class _ProductionFixture implements MillData {
   bool reportHasData = false;
 
   @override
-  Stream<int> updates(Dataset dataset) => dataset == Dataset.machines
-      ? registryChanges.stream
-      : const Stream.empty();
+  Stream<int> updates(Dataset dataset) => switch (dataset) {
+    Dataset.machines => registryChanges.stream,
+    Dataset.jobs || Dataset.production => productionChanges.stream,
+    Dataset.notifications => notificationChanges.stream,
+    _ => const Stream.empty(),
+  };
+
+  @override
+  Future<void> close() async {
+    await Future.wait([
+      registryChanges.close(),
+      productionChanges.close(),
+      notificationChanges.close(),
+    ]);
+  }
 
   @override
   Future<List<RowData>> registeredMachines() async => [
@@ -45,7 +67,7 @@ class _ProductionFixture implements MillData {
 
   @override
   Future<List<RowData>> jobs() async => [
-    {'id': 'test', 'job_number': 'QA-024', 'party': 'Fixture party'},
+    {...testJob},
     ...extraReportJobs,
   ];
 
@@ -53,18 +75,53 @@ class _ProductionFixture implements MillData {
   Future<List<RowData>> programs(String jobId) async => [];
 
   @override
-  Future<List<({String jobId, String dia})>> jobProgramDias() async =>
-      programDias;
-
-  @override
   Future<List<RowData>> names(String table) async => [
     if (table == 'parties') {'id': 'party-1', 'name': 'Fixture party'},
   ];
 
   @override
-  Future<List<String>> reportDias(DateTime start, DateTime end) async => [
-    '19RIB',
-  ];
+  Future<RowData> reportOptions({
+    DateTime? start,
+    DateTime? end,
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+    Shift? shift,
+    required bool includeDates,
+  }) async {
+    final today = indiaToday();
+    Set<DateTime> dates(String id) =>
+        datesByJob[id] ??
+        {today, DateTime(today.year, today.month, today.day - 1)};
+    final available = programDias.where(
+      (link) => dates(link.jobId).any(
+        (date) =>
+            (start == null || !date.isBefore(start)) &&
+            (end == null || !date.isAfter(end)),
+      ),
+    );
+    final matchingJobs = {
+      for (final link in available)
+        if (dias.isEmpty || dias.contains(link.dia)) link.jobId,
+    };
+    return {
+      'jobs': [
+        for (final job in await jobs())
+          if (matchingJobs.contains(job['id'])) job,
+      ],
+      'dias': <String>{
+        if (start == null && end == null && jobIds.isEmpty) ...this.dias,
+        for (final link in available)
+          if (jobIds.isEmpty || jobIds.contains(link.jobId)) link.dia,
+      }.toList(),
+      'dates': [
+        if (includeDates)
+          for (final link in programDias)
+            if ((jobIds.isEmpty || jobIds.contains(link.jobId)) &&
+                (dias.isEmpty || dias.contains(link.dia)))
+              for (final date in dates(link.jobId)) isoDate(date),
+      ],
+    };
+  }
 
   @override
   Future<RowData> report({
@@ -80,13 +137,20 @@ class _ProductionFixture implements MillData {
 
   @override
   Future<RowData> rangeReport(
-    DateTime start,
-    DateTime end, {
+    DateTime? start,
+    DateTime? end, {
     required Iterable<String> jobIds,
     required Iterable<String> dias,
   }) async {
     rangeReportCalls.add((start, end, jobIds.toList(), dias.toList()));
-    return _reportPayload(start);
+    final report = _reportPayload(start, jobId: jobIds.firstOrNull);
+    if (dias.isEmpty) return report;
+    return {
+      for (final section in ['programs', 'entries', 'days'])
+        section: rows(
+          report[section],
+        ).where((row) => dias.contains(row['dia'])).toList(),
+    };
   }
 
   RowData _reportPayload(DateTime? start, {String? jobId}) {
@@ -109,6 +173,7 @@ class _ProductionFixture implements MillData {
       'ordered_kg': 100,
       'period_kg': 20,
       'balance_kg': 80,
+      'completed': (job ?? testJob)['completed'] == true,
       'job_date': isoDate(indiaToday()),
     };
     final daily = {
@@ -179,6 +244,7 @@ class _ProductionFixture implements MillData {
       for (final line in lines)
         line['program_id'] as String: line['quantity_kg'],
     };
+    productionChanges.add(++revision);
   }
 
   @override
@@ -191,6 +257,7 @@ class _ProductionFixture implements MillData {
     required List<RowData> programs,
   }) async {
     savedPrograms = programs;
+    productionChanges.add(++revision);
   }
 
   @override
@@ -230,18 +297,23 @@ class _StaffFixture extends _ProductionFixture implements StaffOperations {
 
   @override
   Future<void> markRead({int? id, int? through}) async {
-    if ((id ?? through) == 12) read = true;
+    if ((id ?? through) == 12) {
+      read = true;
+      notificationChanges.add(++revision);
+    }
   }
 
   @override
   Future<void> deleteProduction(RowData entry) async {
     deleted.add(entry['id'] as String);
     reportHasData = false;
+    productionChanges.add(++revision);
   }
 
   @override
   Future<bool> removeJob(RowData job) async {
     removed.add(job['id'] as String);
+    productionChanges.add(++revision);
     return true;
   }
 }
@@ -277,7 +349,7 @@ void main() {
     'staff notification opens a read-only job and clears the unread badge',
     (tester) async {
       final store = _StaffFixture();
-      addTearDown(store.registryChanges.close);
+      addTearDown(store.close);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [millDataProvider.overrideWithValue(store)],
@@ -311,7 +383,7 @@ void main() {
     'production history confirms edits and deletes the selected entry',
     (tester) async {
       final store = _StaffFixture()..reportHasData = true;
-      addTearDown(store.registryChanges.close);
+      addTearDown(store.close);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [millDataProvider.overrideWithValue(store)],
@@ -357,7 +429,7 @@ void main() {
     'Admin jobs are read-only and Manager removal requires confirmation',
     (tester) async {
       final store = _StaffFixture();
-      addTearDown(store.registryChanges.close);
+      addTearDown(store.close);
       Future<void> show({required bool readOnly}) async {
         await tester.pumpWidget(
           ProviderScope(
@@ -737,7 +809,7 @@ void main() {
     tester,
   ) async {
     final store = _ProductionFixture();
-    addTearDown(store.registryChanges.close);
+    addTearDown(store.close);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [millDataProvider.overrideWithValue(store)],
@@ -779,17 +851,37 @@ void main() {
     );
   });
 
+  Future<void> tapReportLabel(WidgetTester tester, String label) async {
+    final dialog = find.byType(AlertDialog);
+    final target = dialog.evaluate().isEmpty
+        ? find.text(label)
+        : find.descendant(of: dialog, matching: find.text(label));
+    await tester.ensureVisible(target);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Finder dateField(String label) => find.byWidgetPredicate(
+    (widget) => widget is DateField && widget.label == label,
+  );
+
+  Future<void> setReportDate(
+    WidgetTester tester,
+    String label,
+    DateTime date,
+  ) async {
+    tester.widget<DateField>(dateField(label)).onChanged!(date);
+    await tester.pumpAndSettle();
+  }
+
   for (final byDia in [false, true]) {
     testWidgets(
-      'date-range accepts multiple ${byDia ? 'DIAs' : 'job numbers'}',
+      'date range combines ${byDia ? 'multiple DIAs and jobs' : 'multiple jobs'}',
       (tester) async {
-        final store = _ProductionFixture();
-        store.extraReportJobs.add({
-          'id': 'other',
-          'job_number': 'QA-025',
-          'party': 'Another party',
-        });
-        addTearDown(store.registryChanges.close);
+        final store = _ProductionFixture()
+          ..extraReportJobs.add({'id': 'other', 'job_number': 'QA-025'})
+          ..programDias.add((jobId: 'other', dia: '19RIB'));
+        addTearDown(store.close);
         await tester.pumpWidget(
           ProviderScope(
             overrides: [millDataProvider.overrideWithValue(store)],
@@ -797,103 +889,191 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text(ReportKind.range.label));
-        await tester.pumpAndSettle();
-        expect(find.textContaining('From Date'), findsOneWidget);
-        expect(find.textContaining('To Date'), findsOneWidget);
+        await tapReportLabel(tester, 'Date Range');
 
-        final generate = find.text('Generate Report');
-        final generateButton = find.ancestor(
-          of: generate,
-          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
-        );
-        expect(tester.widget<FilledButton>(generateButton).onPressed, isNull);
-        if (byDia) {
-          await tester.tap(find.text('DIA-wise'));
-          await tester.pumpAndSettle();
-        }
-        await tester.tap(
-          find.text(byDia ? 'Select DIA identifiers' : 'Select job numbers'),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(byDia ? 'Select All DIA' : 'Select All'));
-        await tester.pump();
-        await tester.tap(find.text('Clear Selection'));
-        await tester.pump();
-        expect(
-          tester
-              .widget<CheckboxListTile>(
-                find.widgetWithText(
-                  CheckboxListTile,
-                  byDia ? '19RIB' : 'QA-024',
-                ),
-              )
-              .value,
-          isFalse,
-        );
-        await tester.tap(find.text(byDia ? '19RIB' : 'QA-024'));
-        await tester.pump();
-        await tester.enterText(find.byType(TextField), byDia ? '30a' : '025');
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(byDia ? '30A' : 'QA-025'));
-        await tester.tap(find.text('Apply'));
-        await tester.pumpAndSettle();
-
-        await tester.ensureVisible(generate);
-        await tester.tap(generate);
-        await tester.pumpAndSettle();
         final today = indiaToday();
+        if (byDia) {
+          await tapReportLabel(tester, 'DIA-wise');
+          await setReportDate(tester, 'From Date', today);
+          await setReportDate(tester, 'To Date', today);
+          await tapReportLabel(tester, 'All DIA');
+          final options = tester.widgetList<CheckboxListTile>(
+            find.byType(CheckboxListTile),
+          );
+          expect((options.first.title as Text).data, 'All DIA');
+          await tapReportLabel(tester, '19RIB');
+          await tester.enterText(find.byType(TextField), '30a');
+          await tester.pumpAndSettle();
+          await tapReportLabel(tester, '30A');
+          await tapReportLabel(tester, 'Apply');
+        }
+
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'QA-024');
+        await tapReportLabel(tester, 'QA-025');
+        await tapReportLabel(tester, 'Apply');
+        if (!byDia) {
+          await setReportDate(tester, 'From Date', today);
+          await setReportDate(tester, 'To Date', today);
+        }
+        await tapReportLabel(tester, 'Generate Report');
         final (start, end, jobs, dias) = store.rangeReportCalls.single;
         expect((start, end), (today, today));
-        expect(jobs, byDia ? isEmpty : ['test', 'other']);
+        expect(jobs, ['test', 'other']);
         expect(dias, byDia ? ['19RIB', '30A'] : isEmpty);
-        expect(
-          find.text('No production records found for the selected filters.'),
-          byDia ? findsNWidgets(2) : findsOneWidget,
-        );
-        expect(
-          find.text('Generate PDF'),
-          byDia ? findsOneWidget : findsNothing,
-        );
 
-        final from = find.byWidgetPredicate(
-          (widget) => widget is DateField && widget.label == 'From Date',
+        await tapReportLabel(tester, 'QA-024, QA-025');
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'Apply');
+        if (byDia) {
+          await tapReportLabel(tester, '19RIB, 30A');
+          await tapReportLabel(tester, 'All DIA');
+          await tapReportLabel(tester, 'Apply');
+        }
+        await tapReportLabel(tester, 'Generate Report');
+        expect(store.rangeReportCalls.last.$3, isEmpty);
+        expect(store.rangeReportCalls.last.$4, isEmpty);
+
+        await setReportDate(
+          tester,
+          'From Date',
+          DateTime(today.year, today.month, today.day + 1),
         );
-        tester.widget<DateField>(from).onChanged!(
-          today.add(const Duration(days: 1)),
-        );
-        await tester.pumpAndSettle();
         expect(
           find.text('From Date must be on or before To Date.'),
           findsOneWidget,
         );
-        expect(tester.widget<FilledButton>(generateButton).onPressed, isNull);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.ancestor(
+                  of: find.text('Generate Report'),
+                  matching: find.byWidgetPredicate(
+                    (widget) => widget is FilledButton,
+                  ),
+                ),
+              )
+              .onPressed,
+          isNull,
+        );
       },
     );
   }
 
-  testWidgets('job DIA selection filters choices and keeps the full report', (
+  testWidgets(
+    'job reports apply DIA and date together and include historical jobs',
+    (tester) async {
+      final today = indiaToday();
+      final yesterday = DateTime(today.year, today.month, today.day - 1);
+      final store = _ProductionFixture()
+        ..reportHasData = true
+        ..programDias.addAll([
+          (jobId: 'test', dia: '9'),
+          (jobId: 'completed', dia: '28B'),
+          (jobId: 'archived', dia: '30A'),
+          (jobId: 'unrelated', dia: '28'),
+        ])
+        ..extraReportJobs.addAll([
+          {'id': 'completed', 'job_number': 'COMPLETE', 'completed': true},
+          {
+            'id': 'archived',
+            'job_number': 'ARCHIVED',
+            'archived_at': '2026-11-30',
+          },
+          {'id': 'unrelated', 'job_number': 'UNRELATED'},
+        ])
+        ..datesByJob.addAll({
+          'test': {today},
+          'completed': {yesterday},
+          'archived': {today},
+        });
+      addTearDown(store.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: const MaterialApp(home: Scaffold(body: ReportsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final diaPicker = tester
+          .widgetList<SearchPicker>(find.byType(SearchPicker))
+          .first;
+      expect(diaPicker.options.values, [
+        'All DIA',
+        '9',
+        '24',
+        '26',
+        '28',
+        '28B',
+        '30A',
+      ]);
+      await tapReportLabel(tester, 'All DIA');
+      await tester.enterText(find.byType(TextField), '30a');
+      await tester.pumpAndSettle();
+      await tapReportLabel(tester, '30A');
+      await tapReportLabel(tester, 'All Jobs');
+      expect(find.text('UNRELATED'), findsNothing);
+      expect(find.text('COMPLETE'), findsNothing);
+      await tapReportLabel(tester, 'ARCHIVED');
+      await tapReportLabel(tester, 'Specific Date');
+      expect(
+        tester.widget<DateField>(dateField('Production Date')).availableDates,
+        {today},
+      );
+      await setReportDate(tester, 'Production Date', today);
+      await tapReportLabel(tester, 'Generate Report');
+      final (start, end, jobs, dias) = store.rangeReportCalls.single;
+      expect((start, end), (today, today));
+      expect(jobs, ['archived']);
+      expect(dias, ['30A']);
+      expect(find.text('Generate PDF'), findsOneWidget);
+
+      await tapReportLabel(tester, 'Date and Shift-wise');
+      await tapReportLabel(tester, 'Night');
+      await setReportDate(tester, 'Production Date', yesterday);
+      await tapReportLabel(tester, 'All Jobs');
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('ARCHIVED')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('QA-024')),
+        findsNothing,
+      );
+      await tapReportLabel(tester, 'COMPLETE');
+      expect(store.rangeReportCalls.last.$3, ['completed']);
+      expect(
+        tester.widget<DateField>(dateField('Production Date')).availableDates,
+        {yesterday},
+      );
+      expect(find.text('Generate PDF'), findsOneWidget);
+    },
+  );
+
+  testWidgets('open job details and reports refresh on production revisions', (
     tester,
   ) async {
-    final store = _ProductionFixture()
-      ..reportHasData = true
-      ..programDias.addAll([
-        (jobId: 'test', dia: '9'),
-        (jobId: 'completed', dia: '9'),
-        (jobId: 'completed', dia: '28B'),
-        (jobId: 'archived', dia: '30A'),
-        (jobId: 'unrelated', dia: '28'),
-      ])
-      ..extraReportJobs.addAll([
-        {'id': 'completed', 'job_number': 'COMPLETE', 'completed': true},
-        {
-          'id': 'archived',
-          'job_number': 'ARCHIVED',
-          'archived_at': '2026-11-30',
-        },
-        {'id': 'unrelated', 'job_number': 'UNRELATED'},
-      ]);
-    addTearDown(store.registryChanges.close);
+    final store = _ProductionFixture()..reportHasData = true;
+    addTearDown(store.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [millDataProvider.overrideWithValue(store)],
+        child: const MaterialApp(
+          home: Scaffold(body: JobsScreen(readOnly: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tapReportLabel(tester, 'QA-024 · Fixture party');
+    expect(find.text('Status · Pending'), findsOneWidget);
+    store.testJob['completed'] = true;
+    store.productionChanges.add(++store.revision);
+    await tester.pumpAndSettle();
+    expect(find.text('Status · Completed'), findsOneWidget);
+    await tapReportLabel(tester, 'Close');
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [millDataProvider.overrideWithValue(store)],
@@ -901,68 +1081,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-
-    Future<void> tap(String label) async {
-      final dialog = find.byType(AlertDialog);
-      final text = dialog.evaluate().isEmpty
-          ? find.text(label)
-          : find.descendant(of: dialog, matching: find.text(label));
-      await tester.ensureVisible(text);
-      await tester.tap(text);
-      await tester.pumpAndSettle();
-    }
-
-    expect(find.text('Select job number'), findsNothing);
-    await tap('Select DIA');
-    final options = tester.widgetList<ListTile>(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.byType(ListTile),
-      ),
-    );
-    expect(options.map((tile) => (tile.title as Text).data), [
-      '9',
-      '28',
-      '28B',
-      '30A',
-    ]);
-    await tap('30A');
-    await tap('Select job number');
-    expect(find.text('UNRELATED'), findsNothing);
-    expect(find.text('ARCHIVED'), findsNothing);
-    expect(find.text('COMPLETE'), findsNothing);
-    await tap('QA-024');
-    await tap('Generate Report');
-    expect(store.reportCalls.single, (null, null, null, 'test', null));
-    expect(find.text('DIA 9'), findsOneWidget);
-    expect(find.text('DIA 30A'), findsOneWidget);
-    expect(find.text('Generate PDF'), findsOneWidget);
-
-    final selectedDia = find.widgetWithText(OutlinedButton, '30A');
-    await tester.ensureVisible(selectedDia);
-    await tester.tap(selectedDia);
+    await tapReportLabel(tester, 'Generate Report');
+    expect(find.text('Job Completion Status · Completed'), findsOneWidget);
+    store.testJob['completed'] = false;
+    store.productionChanges.add(++store.revision);
     await tester.pumpAndSettle();
-    await tap('9');
-    expect(find.text('QA-024'), findsNothing);
-    expect(find.text('Generate PDF'), findsNothing);
-    await tap('9');
-    await tap('28B');
-    expect(find.text('No ongoing jobs for DIA 28B.'), findsOneWidget);
-    await tap('Completed');
-    await tap('Select job number');
-    expect(find.text('UNRELATED'), findsNothing);
-    await tap('COMPLETE');
-    await tap('Generate Report');
-    expect(store.reportCalls.last, (null, null, null, 'completed', null));
-
-    await tap('28B');
-    await tap('30A');
-    await tap('Archived');
-    await tap('Select job number');
-    expect(find.text('QA-024'), findsNothing);
-    await tap('ARCHIVED');
-    await tap('Generate Report');
-    expect(store.reportCalls.last, (null, null, null, 'archived', null));
+    expect(find.text('Job Completion Status · Pending'), findsOneWidget);
+    expect(store.rangeReportCalls, hasLength(2));
   });
 
   for (final kind in ReportKind.values) {
@@ -970,7 +1095,7 @@ void main() {
       tester,
     ) async {
       final store = _ProductionFixture()..reportHasData = true;
-      addTearDown(store.registryChanges.close);
+      addTearDown(store.close);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [millDataProvider.overrideWithValue(store)],
@@ -981,41 +1106,23 @@ void main() {
       await tester.tap(find.text(kind.label));
       await tester.pumpAndSettle();
       if (kind == ReportKind.job) {
-        await tester.tap(find.text('Select DIA'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('30A'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Select job number'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('QA-024'));
-        await tester.pumpAndSettle();
+        await tapReportLabel(tester, 'All Jobs');
+        await tapReportLabel(tester, 'QA-024');
       } else if (kind == ReportKind.shift) {
         expect(find.text('Generate Report'), findsNothing);
-        expect(
-          find.text('No production records found for the selected filters.'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Night'));
-        await tester.pumpAndSettle();
+        expect(find.text('Generate PDF'), findsNothing);
+        await tapReportLabel(tester, 'Night');
+        await setReportDate(tester, 'Production Date', indiaToday());
         expect(find.text('Generate PDF'), findsOneWidget);
-        await tester.tap(find.text('Both'));
-        await tester.pumpAndSettle();
+        await tapReportLabel(tester, 'Both');
         expect(find.textContaining('Both shifts'), findsOneWidget);
-        final date = find.byWidgetPredicate(
-          (widget) => widget is DateField && widget.label == 'Production Date',
-        );
         final yesterday = indiaToday().subtract(const Duration(days: 1));
-        tester.widget<DateField>(date).onChanged!(yesterday);
-        await tester.pumpAndSettle();
-        expect(store.reportCalls.last.$1, yesterday);
-        await tester.tap(find.text('Night'));
-        await tester.pumpAndSettle();
+        await setReportDate(tester, 'Production Date', yesterday);
+        expect(store.rangeReportCalls.last.$1, yesterday);
+        await tapReportLabel(tester, 'Night');
       } else {
-        await tester.tap(find.text('Select job numbers'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('QA-024'));
-        await tester.tap(find.text('Apply'));
-        await tester.pumpAndSettle();
+        await setReportDate(tester, 'From Date', indiaToday());
+        await setReportDate(tester, 'To Date', indiaToday());
       }
 
       final checkbox = find.widgetWithText(
@@ -1099,7 +1206,7 @@ void main() {
       tester,
     ) async {
       final store = _ProductionFixture();
-      addTearDown(store.registryChanges.close);
+      addTearDown(store.close);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [millDataProvider.overrideWithValue(store)],
@@ -1175,7 +1282,14 @@ class _StartupBackend implements MillData {
   @override
   Future<List<RowData>> machineDay(DateTime date) async => [];
   @override
-  Future<List<({String jobId, String dia})>> jobProgramDias() async => [];
+  Future<RowData> reportOptions({
+    DateTime? start,
+    DateTime? end,
+    required Iterable<String> jobIds,
+    required Iterable<String> dias,
+    Shift? shift,
+    required bool includeDates,
+  }) async => {};
   @override
   Future<void> close() => auth.events.close();
   @override

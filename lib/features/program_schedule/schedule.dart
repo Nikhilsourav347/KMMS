@@ -26,7 +26,13 @@ final _monthProvider = FutureProvider.autoDispose
       if (operations == null) {
         return repository
             .machineSchedule(month, end)
-            .then((rows) => (rows, null));
+            .then(
+              (rows) => (
+                [...rows]
+                  ..sort((a, b) => compareMachineDias(a.machine, b.machine)),
+                null,
+              ),
+            );
       }
       return (
         ref.watch(registeredMachinesProvider.future),
@@ -125,7 +131,7 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
         }
       }
       if (mounted) {
-        ref.invalidate(_monthProvider(month));
+        if (operations == null) ref.invalidate(_monthProvider(month));
         notify(context, booked ? 'Booking cancelled.' : 'Booking saved.');
       }
     } catch (error) {

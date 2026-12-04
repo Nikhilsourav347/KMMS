@@ -18,9 +18,11 @@ class ReportRequest {
     this.shift,
     Map<String, String> jobs = const {},
     Iterable<String> dias = const [],
+    bool diaTables = false,
     bool showShiftBreakdown = false,
   }) : jobs = Map.unmodifiable(jobs),
        dias = List.unmodifiable(sortedDias(dias)),
+       byDia = kind == ReportKind.range && (diaTables || dias.isNotEmpty),
        showShiftBreakdown = kind == ReportKind.job && showShiftBreakdown;
 
   final ReportKind kind;
@@ -30,18 +32,23 @@ class ReportRequest {
   final List<String> dias;
   final bool showShiftBreakdown;
 
-  bool get byDia => dias.isNotEmpty;
+  final bool byDia;
   String get title => byDia ? 'DIA-wise Production Report' : kind.title;
 
   List<String> get filterLines => [
-    if (kind == ReportKind.range)
+    if (start != null && end != null && start != end)
       'From ${prettyDate(start!)} to ${prettyDate(end!)}'
     else if (start != null)
-      prettyDate(start!),
+      prettyDate(start!)
+    else
+      'All Dates',
     if (kind == ReportKind.shift)
       shift == null ? 'Both shifts' : '${shift!.label} shift',
-    if (jobs.isNotEmpty) 'Job numbers ${jobs.values.join(', ')}',
-    if (byDia) 'Selected DIA ${dias.join(', ')}',
+    jobs.isEmpty ? 'All Jobs' : 'Job numbers ${jobs.values.join(', ')}',
+    if (dias.isNotEmpty)
+      'Selected DIA ${dias.join(', ')}'
+    else if (byDia)
+      'All DIA',
   ];
 
   String get filename {
@@ -52,7 +59,7 @@ class ReportRequest {
 
     return switch (kind) {
       ReportKind.job =>
-        'UKM_Job_${safe(jobs.values.single)}_Production_Report.pdf',
+        'UKM_Job_${jobs.length == 1 ? safe(jobs.values.single) : 'All'}_Production_Report.pdf',
       ReportKind.shift =>
         'UKM_${shift?.label ?? 'Both'}_Shift_Report_${isoDate(start!)}.pdf',
       ReportKind.range =>
@@ -65,12 +72,14 @@ class ReportSection {
   const ReportSection({
     required this.title,
     this.details = const [],
+    this.jobId,
     required this.records,
     required this.totalLabel,
     required this.total,
   });
 
   final String title;
+  final String? jobId;
   final List<(String, String)> details;
   final List<List<String>> records;
   final String totalLabel;
@@ -116,12 +125,13 @@ class ReportData {
     required this.generated,
     required this.reference,
     this.machines = const [],
-  }) : _programs = rows(payload['programs']),
+  }) : _jobs = rows(payload['jobs']),
+       _programs = rows(payload['programs']),
        _days = rows(payload['days']),
        _entries = rows(payload['entries']);
 
   final ReportRequest request;
-  final List<RowData> _programs, _days, _entries, machines;
+  final List<RowData> _jobs, _programs, _days, _entries, machines;
   final DateTime generated;
   final String reference;
 
@@ -152,15 +162,34 @@ class ReportData {
 
   late final List<ReportLine> production = _production();
   late final sections = _sections();
+  late final Map<String, String> jobs = {
+    ...request.jobs,
+    for (final row in [..._programs, ..._jobs])
+      if (row['job_id'] case final String id)
+        if (request.jobs.isEmpty || request.jobs.containsKey(id))
+          id: cellText(row['job_number']),
+  };
+  late final Map<Object?, bool> _completed = {
+    for (final job in _jobs) job['job_id']: job['completed'] == true,
+  };
+  late final List<String> dias = request.dias.isNotEmpty
+      ? request.dias
+      : sortedDias([
+          for (final p in _programs) cellText(p['dia']),
+          for (final line in production) line.dia,
+        ]);
 
   bool get canExport =>
-      request.byDia ||
+      (request.byDia && dias.isNotEmpty) ||
       production.isNotEmpty ||
-      (request.jobs.isNotEmpty && _programs.isNotEmpty);
+      (request.kind != ReportKind.shift && _programs.isNotEmpty);
   int get period => production.fold(0, (sum, line) => sum + line.quantity);
 
   String get totalLabel => switch (request.kind) {
-    ReportKind.job => 'Total production for selected job',
+    ReportKind.job =>
+      request.end != null
+          ? 'Total production in selected period'
+          : 'Total production for selected jobs',
     ReportKind.shift => switch (request.shift) {
       Shift.morning => 'Total Day Shift Production',
       Shift.night => 'Total Night Shift Production',
@@ -248,30 +277,20 @@ class ReportData {
 
   List<ReportSection> _sections() {
     if (request.kind == ReportKind.job) {
-      final jobId = request.jobs.keys.single;
       return [
-        for (final dia in jobDias(jobId))
-          _section(
-            'DIA $dia',
-            jobProduction(jobId).where((line) => line.dia == dia),
-            totalLabel: 'DIA production total',
-          ),
-      ];
-    }
-    if (request.jobs.isNotEmpty) {
-      return [
-        for (final job in request.jobs.entries)
-          _section(
-            'Job ${job.value}',
-            jobProduction(job.key),
-            totalLabel: 'Job production total',
-            details: (total) => jobDetails(job.key, total),
-          ),
+        for (final jobId in jobs.keys)
+          for (final dia in jobDias(jobId))
+            _section(
+              'DIA $dia',
+              jobProduction(jobId).where((line) => line.dia == dia),
+              jobId: jobId,
+              totalLabel: 'DIA production total',
+            ),
       ];
     }
     if (request.byDia) {
       return [
-        for (final dia in request.dias)
+        for (final dia in dias)
           _section(
             'DIA $dia',
             production.where((line) => line.dia == dia),
@@ -292,6 +311,17 @@ class ReportData {
                   ('Registered machines', labels.join(', ')),
               ];
             },
+          ),
+      ];
+    }
+    if (request.kind == ReportKind.range) {
+      return [
+        for (final job in jobs.entries)
+          _section(
+            'Job ${job.value}',
+            jobProduction(job.key),
+            totalLabel: 'Job production total',
+            details: (total) => jobDetails(job.key, total),
           ),
       ];
     }
@@ -341,10 +371,17 @@ class ReportData {
         end == null ? 'Remaining Balance' : 'Balance as of ${prettyDate(end)}',
         '${kg(balance)} kg',
       ),
+      if (end != null)
+        (
+          'Cumulative Production as of ${prettyDate(end)}',
+          '${kg(ordered - balance)} kg',
+        ),
       if (request.kind == ReportKind.job)
         (
-          'Job Completion Status',
-          programs.every((p) => p['completed'] == true)
+          end == null
+              ? 'Job Completion Status'
+              : 'Job Completion as of ${prettyDate(end)}',
+          (_completed[jobId] ?? programs.every((p) => p['completed'] == true))
               ? 'Completed'
               : 'Pending',
         ),
@@ -355,6 +392,7 @@ class ReportData {
     String title,
     Iterable<ReportLine> lines, {
     required String totalLabel,
+    String? jobId,
     List<(String, String)> Function(int)? details,
   }) {
     var total = 0;
@@ -376,6 +414,7 @@ class ReportData {
     }
     return ReportSection(
       title: title,
+      jobId: jobId,
       details: details?.call(total) ?? const [],
       records: records,
       totalLabel: totalLabel,
