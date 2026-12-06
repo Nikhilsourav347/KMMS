@@ -103,13 +103,14 @@ void main() {
   }
 
   test(
-    'job date and DIA preserve separate programs and historical balances',
+    'job history keeps separate programs and historical balances for a selected DIA',
     () async {
       final data = report(
-        ReportRequest(
+        const ReportRequest(
           kind: ReportKind.job,
-          start: date,
-          end: date,
+          partyId: 'party',
+          partyName: _party,
+          jobId: 'job-1',
           jobNumber: 'QA-001',
           dia: '28',
         ),
@@ -134,6 +135,10 @@ void main() {
         ['5.375', '50', '0'],
       ]);
       expect(section.tables.single.total.$2, 10750);
+      expect(section.total, ('Job QA-001 Production Total', 10750));
+      expect(section.details, contains(('DIA', '28')));
+      expect(data.request.filterLines, contains('Party · $_party'));
+      expect(data.request.filename, contains('QA-001_DIA_28'));
       expect(data.period, 10750);
       expect(
         data.jobs.single.details(screen: true),
@@ -145,7 +150,7 @@ void main() {
   );
 
   test(
-    'party history exports job and DIA totals with chronological multipage rows',
+    'all jobs for a party export complete history with multipage DIA tables',
     () async {
       final manyDays = [
         for (var i = 38; i >= 0; i--)
@@ -158,7 +163,7 @@ void main() {
       ];
       final data = report(
         const ReportRequest(
-          kind: ReportKind.party,
+          kind: ReportKind.job,
           partyId: 'party',
           partyName: _party,
         ),
@@ -180,13 +185,13 @@ void main() {
       expect(history.last.first, '26 Nov 2026');
       expect(layout.sections.first.total!.$2, 41 * 5375);
       expect(layout.sections.last.total!.$2, 2 * 5375);
-      await checkPdf(data, 'party-multipage');
+      await checkPdf(data, 'job-party-multipage');
     },
   );
 
   for (final shift in [Shift.morning, Shift.night, null]) {
     test(
-      'shift ${shift?.label ?? 'Both'} has the correct job and DIA table columns',
+      'shift ${shift?.label ?? 'Both'} uses DIA tables and correct daily and shift totals',
       () async {
         final scoped = [
           for (final row in days)
@@ -196,41 +201,56 @@ void main() {
                 'cumulative_kg': grams(row['cumulative_kg']) / 1000 - 3.25,
             },
         ];
-        for (final byDia in [false, true]) {
+        for (final isRange in [false, true]) {
           final data = report(
             ReportRequest(
               kind: ReportKind.shift,
               start: date,
-              end: end,
+              end: isRange ? end : date,
               shift: shift,
-              isRange: true,
-              byDia: byDia,
+              isRange: isRange,
             ),
             programs,
-            scoped,
+            isRange
+                ? scoped
+                : scoped
+                      .where((row) => row['production_date'] == isoDate(date))
+                      .toList(),
           );
           final layout = PdfReportLayout(data);
           expect(layout.columns, [
-            'Date',
-            if (byDia) ...['Job Number', 'Party Name'],
+            if (isRange) 'Date',
+            'Job Number',
+            'Party Name',
             'Design',
             if (shift != Shift.night) 'Day Shift Production (kg)',
             if (shift != Shift.morning) 'Night Shift Production (kg)',
             if (shift == null) 'Total Production (kg)',
-            byDia ? 'Daily Total (kg)' : 'Remaining Balance (kg)',
+            if (isRange) 'Daily Total (kg)',
           ]);
+          expect(layout.numericFrom, isRange ? 4 : 3);
           final output = shift == Shift.morning
               ? 2125
               : shift == Shift.night
               ? 3250
               : 5375;
-          expect(data.period, 5 * output);
-          if (byDia) {
-            expect(layout.sections.single.tables.map((table) => table.title), [
-              'DIA 30',
-              'DIA 28',
-              'DIA 28A RIB',
-            ]);
+          final rows = isRange ? 5 : 3;
+          expect(data.period, rows * output);
+          expect(layout.shiftTotals, [
+            if (shift != Shift.night)
+              ('Total Day Shift Production', rows * 2125),
+            if (shift != Shift.morning)
+              ('Total Night Shift Production', rows * 3250),
+          ]);
+          final sections = layout.sections.single;
+          expect(sections.title, isNull);
+          expect(sections.details, isEmpty);
+          expect(sections.tables.map((table) => table.title), [
+            if (isRange) 'DIA 30',
+            'DIA 28',
+            if (isRange) 'DIA 28A RIB',
+          ]);
+          if (isRange) {
             final table = layout.sections.single.tables[1];
             expect(table.records.map((row) => row.last), [
               kg(3 * output),
@@ -248,18 +268,32 @@ void main() {
             expect(table.records[2][1], 'QA-002');
             expect(table.records[0][3], isNot(contains('ordered')));
           } else {
-            expect(
-              layout.sections.first.tables.last.records.first.last,
-              shift == Shift.morning ? '37.875' : '34.625',
-            );
+            expect(sections.tables.single.records.map((row) => row.first), [
+              'QA-001',
+              'QA-001',
+              'QA-002',
+            ]);
+            expect(sections.tables.single.records[1][2], contains('Program 2'));
+            expect(sections.tables.single.records.first.last, kg(output));
           }
+          expect(
+            data.columns,
+            containsAll([
+              'Cumulative Production (kg)',
+              'Remaining Balance (kg)',
+            ]),
+          );
+          expect(
+            data.production.first.balance,
+            shift == Shift.morning ? 37875 : 34625,
+          );
           expect(
             layout.sections.expand((s) => s.tables).expand((t) => t.records),
             everyElement(hasLength(layout.columns.length)),
           );
           final sample = shift?.name ?? 'both';
-          final grouping = byDia ? 'dia' : 'job';
-          await checkPdf(data, 'shift-$sample-$grouping');
+          final mode = isRange ? 'range' : 'single';
+          await checkPdf(data, 'shift-$sample-$mode');
         }
       },
     );
@@ -273,7 +307,6 @@ void main() {
           kind: ReportKind.shift,
           start: date,
           end: end,
-          byDia: true,
           isRange: true,
         ),
         [],

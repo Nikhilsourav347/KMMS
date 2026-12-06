@@ -28,9 +28,7 @@ final _columnTitle = pw.TextStyle(
 const _detailLabel = pw.TextStyle(fontSize: 8, color: _muted);
 
 PdfPageFormat reportFormat(ReportRequest request) =>
-    request.byDia || (request.kind == ReportKind.shift && request.shift == null)
-    ? PdfPageFormat.a4.landscape
-    : PdfPageFormat.a4;
+    request.isShift ? PdfPageFormat.a4.landscape : PdfPageFormat.a4;
 
 pw.Table _table(PdfReportLayout layout, List<List<String>> records) {
   final headers = layout.columns;
@@ -191,7 +189,21 @@ List<pw.Widget> _reportSections(PdfReportLayout layout) => [
     ],
   ],
   pw.SizedBox(height: 10),
-  _total(('GRAND TOTAL PRODUCTION', layout.report.period), grand: true),
+  pw.Container(
+    child: pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      children: [
+        if (layout.shiftTotals.isNotEmpty)
+          pw.Row(
+            children: [
+              for (final total in layout.shiftTotals)
+                pw.Expanded(child: _total(total)),
+            ],
+          ),
+        _total(('GRAND TOTAL PRODUCTION', layout.report.period), grand: true),
+      ],
+    ),
+  ),
 ];
 
 Future<Uint8List> buildReportPdf(ReportData report) async {
@@ -255,7 +267,11 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
                   pw.SizedBox(height: 3),
                   pw.Text(
                     report.request.title,
-                    style: const pw.TextStyle(color: _cream, fontSize: 12),
+                    style: pw.TextStyle(
+                      color: PdfColors.white,
+                      fontSize: 12,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
                   ),
                 ],
               ),

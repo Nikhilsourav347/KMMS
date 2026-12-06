@@ -627,9 +627,9 @@ class SupabaseMill implements MillData, StaffOperations {
           as RowData;
 
   @override
-  Future<RowData> reportOptions({DateTime? date, String? partyId}) async =>
+  Future<RowData> reportOptions({required String partyId}) async =>
       await _rpc('ukm_report_picker_options', {
-            'p_date': date == null ? null : isoDate(date),
+            'p_date': null,
             'p_party': partyId,
           })
           as RowData;

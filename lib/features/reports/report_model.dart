@@ -2,7 +2,6 @@ import '../../core/domain.dart';
 
 enum ReportKind {
   job('Job-wise Report'),
-  party('Party-wise Report'),
   shift('Date & Shift-wise Report');
 
   const ReportKind(this.label);
@@ -21,15 +20,15 @@ class ReportRequest {
     this.jobId,
     this.jobNumber,
     this.dia,
-    this.byDia = false,
   });
 
   final ReportKind kind;
   final DateTime? start, end;
-  final bool isRange, byDia;
+  final bool isRange;
   final Shift? shift;
   final String? partyId, partyName, jobId, jobNumber, dia;
 
+  bool get isShift => kind == ReportKind.shift;
   bool get showDay => shift != Shift.night;
   bool get showNight => shift != Shift.morning;
   String get title => kind.label;
@@ -42,22 +41,22 @@ class ReportRequest {
   List<String> get filterLines => [
     if (partyName case final name?) 'Party · $name',
     if (productionPeriod case final period?) 'Production period · $period',
-    if (kind == ReportKind.party) 'Production period · Complete job history',
-    if (kind != ReportKind.shift) jobNumber ?? 'All Jobs',
-    if (kind == ReportKind.job) dia == null ? 'All DIA' : 'DIA $dia',
-    if (kind == ReportKind.shift) ...[
-      shift == null ? 'Both shifts' : '${shift!.label} shift',
-      byDia ? 'DIA-wise grouping' : 'Job-wise grouping',
+    if (isShift)
+      shift == null ? 'Both shifts' : '${shift!.label} shift'
+    else ...[
+      'Production period · Complete job history',
+      jobNumber ?? 'All Jobs',
+      dia == null ? 'All DIA' : 'DIA $dia',
     ],
   ];
 
   String get filename {
     final scope = switch (kind) {
-      ReportKind.job => 'Job_${jobNumber ?? 'All'}_${isoDate(start!)}',
-      ReportKind.party =>
-        'Party_${partyName ?? 'Production'}_${jobNumber ?? 'All'}',
+      ReportKind.job =>
+        'Job_${partyName ?? 'Production'}_${jobNumber ?? 'All'}'
+            '${dia == null ? '' : '_DIA_$dia'}',
       ReportKind.shift =>
-        '${byDia ? 'DIA' : 'Job'}_${shift?.label ?? 'Both'}_${isoDate(start!)}'
+        'DIA_${shift?.label ?? 'Both'}_${isoDate(start!)}'
             '${isRange ? '_to_${isoDate(end!)}' : ''}',
     };
     final safe = scope.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
@@ -138,7 +137,6 @@ class ReportJob {
 
   List<(String, String)> details({
     bool screen = false,
-    bool includeBalance = true,
     ReportSection? section,
   }) {
     final displayed = section == null ? sections : [section];
@@ -151,11 +149,11 @@ class ReportJob {
       ('Job Entry Date', dbDateLabel(data['job_date'])),
       ('Party Name', party),
       ('Yarn Details', cellText(data['yarn'])),
+      ('DIA', displayed.map((item) => item.dia).join(', ')),
       ('Ordered Quantity', '${kg(ordered)} kg'),
-      ('Produced Quantity', '${kg(production)} kg'),
+      ('Total Produced Quantity', '${kg(production)} kg'),
       if (screen) ('Cumulative Production', '${kg(cumulative)} kg'),
-      if (includeBalance)
-        ('Remaining Balance', '${kg(ordered - cumulative)} kg'),
+      ('Remaining Balance', '${kg(ordered - cumulative)} kg'),
       if (screen)
         (
           'Current Job Status',
@@ -197,15 +195,17 @@ class ReportData {
       if (_programsById[day['program_id']] case final program?)
         ReportLine(day, program, _jobsById[program.jobId]!, request),
   ]..sort(_compareLines);
-  late final int period = production.fold(
-    0,
-    (sum, line) => sum + line.quantity,
+  late final ({int day, int night}) shiftTotals = production.fold(
+    (day: 0, night: 0),
+    (totals, line) =>
+        (day: totals.day + line.day, night: totals.night + line.night),
   );
+  int get period => shiftTotals.day + shiftTotals.night;
   late final List<ReportJob> jobs = _reportJobs();
   late final List<ReportSection> diaSections = _diaSections();
 
   bool get canExport =>
-      jobs.isNotEmpty || (request.byDia && diaSections.isNotEmpty);
+      request.isShift ? diaSections.isNotEmpty : jobs.isNotEmpty;
 
   List<String> get columns => [
     'Date',
@@ -238,7 +238,7 @@ class ReportData {
     final programsByJob = <String, Map<String, List<ReportProgram>>>{};
     final matching = {for (final line in production) line.program.id};
     for (final program in _programsById.values) {
-      if (request.kind == ReportKind.shift && !matching.contains(program.id)) {
+      if (request.isShift && !matching.contains(program.id)) {
         continue;
       }
       final byDia = programsByJob[program.jobId] ??= {};
@@ -274,7 +274,7 @@ class ReportData {
     for (final line in production) {
       (lines[line.program.dia] ??= []).add(line);
     }
-    final dias = programs.isEmpty
+    final dias = programs.isEmpty && request.isRange
         ? machines.map(machineDiaValue).nonNulls
         : programs.keys;
     return [

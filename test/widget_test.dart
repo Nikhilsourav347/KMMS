@@ -30,7 +30,6 @@ class _ProductionFixture implements MillData {
   final productionReportCalls =
       <(DateTime?, DateTime?, Shift?, String?, String?, String?)>[];
   final extraReportJobs = <RowData>[];
-  final datesByJob = <String, Set<DateTime>>{};
   final testJob = <String, dynamic>{
     'id': 'test',
     'job_number': 'QA-024',
@@ -42,6 +41,7 @@ class _ProductionFixture implements MillData {
   ];
   final sheetCalls = <(String, DateTime, Shift)>[];
   bool reportHasData = false;
+  int historyDays = 1;
 
   @override
   Stream<int> updates(Dataset dataset) => switch (dataset) {
@@ -83,15 +83,10 @@ class _ProductionFixture implements MillData {
   ];
 
   @override
-  Future<RowData> reportOptions({DateTime? date, String? partyId}) async {
-    final today = indiaToday();
-    final matches = (await jobs()).where((job) {
-      final dates =
-          datesByJob[job['id']] ??
-          {today, DateTime(today.year, today.month, today.day - 1)};
-      return (partyId == null || job['party_id'] == partyId) &&
-          (date == null || dates.contains(date));
-    }).toList();
+  Future<RowData> reportOptions({required String partyId}) async {
+    final matches = (await jobs())
+        .where((job) => job['party_id'] == partyId)
+        .toList();
     final ids = matches.map((job) => job['id']).toSet();
     return {
       'jobs': matches,
@@ -151,6 +146,9 @@ class _ProductionFixture implements MillData {
         .where((link) => link.jobId == id)
         .map((link) => link.dia);
     if (dias.isEmpty) return {};
+    final days = start == null ? historyDays : 1;
+    final latest = start ?? indiaToday();
+    final first = DateTime(latest.year, latest.month, latest.day - days + 1);
     final program = {
       'id': 'program-$id',
       'job_id': id,
@@ -163,7 +161,7 @@ class _ProductionFixture implements MillData {
       'specification': 'Export fixture design',
       'ordered_kg': 100,
       'period_kg': 20,
-      'produced_kg': shift == Shift.morning ? 5 : 25,
+      'produced_kg': (shift == Shift.morning ? 5 : 25) * days,
       'completed': (job ?? testJob)['completed'] == true,
       'job_date': isoDate(indiaToday()),
     };
@@ -171,7 +169,7 @@ class _ProductionFixture implements MillData {
       ...program,
       'program_id': 'program-$id',
       'program_position': 1,
-      'production_date': isoDate(start ?? indiaToday()),
+      'production_date': isoDate(latest),
       'morning_kg': 5,
       'night_kg': 20,
       'daily_kg': 20,
@@ -192,7 +190,16 @@ class _ProductionFixture implements MillData {
         for (final dia in dias.skip(1))
           {...program, 'id': 'program-$id-$dia', 'dia': dia},
       ],
-      'days': [daily],
+      'days': [
+        for (var i = 0; i < days; i++)
+          {
+            ...daily,
+            'production_date': isoDate(
+              DateTime(first.year, first.month, first.day + i),
+            ),
+            'cumulative_kg': (shift == Shift.morning ? 5 : 25) * (i + 1),
+          },
+      ],
       'jobs': [
         {...program, 'id': id},
       ],
@@ -883,117 +890,144 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('job report defaults to Kolkata today and scopes jobs then DIA', (
+  testWidgets('job report scopes full history by party, job and DIA', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(1180, 1500));
+    await tester.binding.setSurfaceSize(const Size(1180, 1650));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final today = indiaToday();
-    final previous = DateTime(today.year, today.month, today.day - 1);
     final store = _ProductionFixture()
       ..reportHasData = true
-      ..testJob['completed'] = true
-      ..extraReportJobs.add({
-        'id': 'other',
-        'party_id': 'party-2',
-        'job_number': 'QA-OTHER',
-      })
-      ..datesByJob.addAll({
-        'test': {today},
-        'other': {previous},
-      })
+      ..historyDays = 3
+      ..extraReportJobs.addAll([
+        {'id': 'other', 'party_id': 'party-2', 'job_number': 'QA-OTHER'},
+        {
+          'id': 'old',
+          'party_id': 'party-1',
+          'job_number': 'QA-OLD',
+          'completed': true,
+        },
+      ])
       ..programDias.addAll([
         (jobId: 'test', dia: '19RIB'),
+        (jobId: 'old', dia: '26'),
         (jobId: 'other', dia: '34'),
       ]);
     addTearDown(store.close);
     await openReports(tester, store);
-    expect(tester.widget<DateField>(dateField('Production Date')).value, today);
-    expect(find.text('All Dates'), findsNothing);
-    expect(find.text('Date Range'), findsNothing);
-    await tapReportLabel(tester, 'All Jobs');
-    expect(find.text('QA-OTHER'), findsNothing);
-    await tapReportLabel(tester, 'QA-024');
-    await tapReportLabel(tester, 'All DIA');
+    expect(find.byType(DateField), findsNothing);
+    expect(find.text('Party-wise Report'), findsNothing);
     expect(
-      tester.getTopLeft(find.text('30A')).dy,
-      lessThan(tester.getTopLeft(find.text('19RIB')).dy),
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Generate Report'),
+          )
+          .onPressed,
+      isNull,
     );
-    await tapReportLabel(tester, '30A');
+    await tapReportLabel(tester, 'Select Party Name');
+    expect(
+      tester.getTopLeft(find.text('Fixture party')).dy,
+      lessThan(tester.getTopLeft(find.text('Zeta Mills')).dy),
+    );
+    await tapReportLabel(tester, 'Fixture party');
+
+    await tapReportLabel(tester, 'All Jobs');
+    final dialog = find.byType(AlertDialog);
+    Finder option(String label) =>
+        find.descendant(of: dialog, matching: find.text(label));
+    expect(option('QA-OTHER'), findsNothing);
+    expect(
+      tester.getTopLeft(option('All Jobs')).dy,
+      lessThan(tester.getTopLeft(option('QA-024')).dy),
+    );
+    expect(option('QA-OLD'), findsOneWidget);
+    await tapReportLabel(tester, 'All Jobs');
+    await tapReportLabel(tester, 'All DIA');
+    for (final (first, next) in [
+      ('All DIA', '26'),
+      ('26', '30A'),
+      ('30A', '19RIB'),
+    ]) {
+      expect(
+        tester.getTopLeft(option(first)).dy,
+        lessThan(tester.getTopLeft(option(next)).dy),
+      );
+    }
+    expect(option('34'), findsNothing);
+    await tapReportLabel(tester, 'All DIA');
     expect(store.productionReportCalls, isEmpty);
     expect(find.text('Generate PDF'), findsNothing);
     await tapReportLabel(tester, 'Generate Report');
     expect(store.productionReportCalls.single, (
-      today,
-      today,
       null,
       null,
-      'test',
-      '30A',
+      null,
+      'party-1',
+      null,
+      null,
+    ));
+    expect(find.text('Total selected production · 150 kg'), findsOneWidget);
+    final generateReport = find.text('Generate Report');
+    final generatePdf = find.text('Generate PDF');
+    final total = find.text('Total selected production · 150 kg');
+    expect(
+      tester.getTopLeft(generateReport).dy,
+      lessThan(tester.getTopLeft(generatePdf).dy),
+    );
+    expect(
+      tester.getTopLeft(generatePdf).dy,
+      lessThan(tester.getTopLeft(total).dy),
+    );
+
+    await tapReportLabel(tester, 'All Jobs');
+    await tapReportLabel(tester, 'QA-OLD');
+    expect(find.text('Generate PDF'), findsNothing);
+    await tapReportLabel(tester, 'All DIA');
+    expect(option('30A'), findsNothing);
+    expect(option('19RIB'), findsNothing);
+    await tapReportLabel(tester, '26');
+    await tapReportLabel(tester, 'Generate Report');
+    expect(store.productionReportCalls.last, (
+      null,
+      null,
+      null,
+      'party-1',
+      'old',
+      '26',
     ));
     expect(find.text('Completed'), findsOneWidget);
-    expect(find.text('Total selected production · 25 kg'), findsOneWidget);
-    expect(find.text('Generate PDF'), findsOneWidget);
-    await setReportDate(tester, 'Production Date', previous);
+    expect(find.text('Total selected production · 75 kg'), findsOneWidget);
+    final today = indiaToday();
+    final oldest = DateTime(today.year, today.month, today.day - 2);
+    for (final date in [oldest, today]) {
+      expect(
+        find.descendant(
+          of: find.byType(DataTable),
+          matching: find.text(prettyDate(date)),
+        ),
+        findsOneWidget,
+      );
+    }
+
+    final partyPicker = find.ancestor(
+      of: find.text('Fixture party'),
+      matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+    );
+    await tester.ensureVisible(partyPicker);
+    await tester.tap(partyPicker);
+    await tester.pumpAndSettle();
+    await tapReportLabel(tester, 'Zeta Mills');
     expect(find.text('Generate PDF'), findsNothing);
     await tapReportLabel(tester, 'All Jobs');
-    expect(find.text('QA-024'), findsNothing);
-    await tapReportLabel(tester, 'QA-OTHER');
+    expect(option('QA-OLD'), findsNothing);
+    expect(option('QA-OTHER'), findsOneWidget);
+    await tapReportLabel(tester, 'All Jobs');
     expect(find.text('All DIA'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'party report lists parties alphabetically and scopes jobs and DIA',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1180, 1500));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final store = _ProductionFixture()
-        ..reportHasData = true
-        ..extraReportJobs.addAll([
-          {'id': 'other', 'party_id': 'party-2', 'job_number': 'QA-OTHER'},
-          {
-            'id': 'old',
-            'party_id': 'party-1',
-            'job_number': 'QA-OLD',
-            'completed': true,
-          },
-        ])
-        ..programDias.addAll([
-          (jobId: 'other', dia: '34'),
-          (jobId: 'old', dia: '26'),
-        ]);
-      addTearDown(store.close);
-      await openReports(tester, store);
-      await tapReportLabel(tester, ReportKind.party.label);
-      await tapReportLabel(tester, 'Select Party Name');
-      expect(
-        tester.getTopLeft(find.text('Fixture party')).dy,
-        lessThan(tester.getTopLeft(find.text('Zeta Mills')).dy),
-      );
-      await tapReportLabel(tester, 'Fixture party');
-      expect(find.text('Associated DIA · 26, 30A'), findsOneWidget);
-      expect(find.text('All DIA'), findsNothing);
-      await tapReportLabel(tester, 'All Jobs');
-      expect(find.text('QA-024'), findsOneWidget);
-      expect(find.text('QA-OTHER'), findsNothing);
-      await tapReportLabel(tester, 'QA-OLD');
-      expect(find.text('Associated DIA · 26'), findsOneWidget);
-      await tapReportLabel(tester, 'Generate Report');
-      expect(store.productionReportCalls.single, (
-        null,
-        null,
-        null,
-        'party-1',
-        'old',
-        null,
-      ));
-      expect(find.text('Total selected production · 25 kg'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'date and shift report uses both date modes, shift and grouping',
+    'date and shift report uses both date modes and always groups by DIA',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1180, 1600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1003,6 +1037,8 @@ void main() {
       addTearDown(store.close);
       await openReports(tester, store);
       await tapReportLabel(tester, ReportKind.shift.label);
+      expect(find.text('Report Grouping'), findsNothing);
+      expect(find.text('Party Name'), findsNothing);
       expect(find.text('All Jobs'), findsNothing);
       expect(find.text('All DIA'), findsNothing);
       expect(
@@ -1020,6 +1056,13 @@ void main() {
         null,
       ));
       expect(find.text('Total selected production · 5 kg'), findsOneWidget);
+      expect(find.text('DIA 30A'), findsWidgets);
+      expect(
+        tester.getTopLeft(find.text('Generate PDF')).dy,
+        lessThan(
+          tester.getTopLeft(find.text('Total selected production · 5 kg')).dy,
+        ),
+      );
       await tapReportLabel(tester, 'Date Range');
       await setReportDate(tester, 'To Date', yesterday);
       expect(
@@ -1036,7 +1079,6 @@ void main() {
       );
       await setReportDate(tester, 'From Date', yesterday);
       await setReportDate(tester, 'To Date', today);
-      await tapReportLabel(tester, 'DIA-wise');
       await tapReportLabel(tester, 'Night');
       await tapReportLabel(tester, 'Generate Report');
       expect(store.productionReportCalls.last, (
@@ -1060,8 +1102,44 @@ void main() {
         null,
       ));
       expect(find.text('Total selected production · 25 kg'), findsOneWidget);
+      expect(find.text('DIA production total · 25 kg'), findsOneWidget);
     },
   );
+
+  for (final kind in ReportKind.values) {
+    testWidgets('${kind.label} shows PDF export above the data on mobile', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = _ProductionFixture()
+        ..reportHasData = true
+        ..historyDays = 45;
+      addTearDown(store.close);
+      await openReports(tester, store);
+      if (kind == ReportKind.job) {
+        await tapReportLabel(tester, 'Select Party Name');
+        await tapReportLabel(tester, 'Fixture party');
+      } else {
+        await tapReportLabel(tester, kind.label);
+      }
+      expect(find.text('Generate PDF'), findsNothing);
+      await tapReportLabel(tester, 'Generate Report');
+      final label = find.text('Generate PDF');
+      expect(label.hitTestable(), findsOneWidget);
+      final button = find.ancestor(
+        of: label,
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(
+        tester.getSize(button).width,
+        tester
+            .getSize(find.widgetWithText(FilledButton, 'Generate Report'))
+            .width,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'job details refresh and both roles must regenerate stale reports',
@@ -1102,6 +1180,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tapReportLabel(tester, 'Select Party Name');
+        await tapReportLabel(tester, 'Fixture party');
         await tapReportLabel(tester, 'Generate Report');
         final queries = store.productionReportCalls.length;
         expect(find.text('Total selected production · 25 kg'), findsOneWidget);
@@ -1152,6 +1232,7 @@ void main() {
         for (final kind in ReportKind.values)
           find.byKey(ValueKey('report-card-${kind.name}')),
       ];
+      expect(cards, hasLength(2));
       for (final (index, kind) in ReportKind.values.indexed) {
         final card = tester.widget<Material>(cards[index]);
         final heading = tester.widget<Text>(find.text(kind.label));
@@ -1159,19 +1240,11 @@ void main() {
         if (mobile) {
           expect(
             heading.style?.color,
-            const [
-              Color(0xFF3568A8),
-              Color(0xFF167D78),
-              Color(0xFF5145A6),
-            ][index],
+            const [Color(0xFF3568A8), Color(0xFF167D78)][index],
           );
           expect(
             card.color,
-            const [
-              Color(0xFFEAF1FC),
-              Color(0xFFE7F4F1),
-              Color(0xFFEEEDF9),
-            ][index],
+            const [Color(0xFFEAF1FC), Color(0xFFE7F4F1)][index],
           );
         } else {
           expect(card.color!.computeLuminance(), lessThan(.15));
@@ -1181,25 +1254,28 @@ void main() {
           index == 0 ? 2 : 1,
         );
       }
-      expect(find.text('Specific job and date production'), findsOneWidget);
       expect(
-        find.text('Party, job and DIA production details'),
+        find.text('Party, job and DIA production history.'),
         findsOneWidget,
       );
-      expect(find.text('Single date or date range production'), findsOneWidget);
+      expect(
+        find.text('Daily and date range production by DIA.'),
+        findsOneWidget,
+      );
+      expect(find.text('Party-wise Report'), findsNothing);
       final positions = cards.map(tester.getTopLeft).toList();
       if (mobile) {
         expect(positions.map((point) => point.dx).toSet(), hasLength(1));
-        expect(positions[2].dy, greaterThan(positions[1].dy));
+        expect(positions[1].dy, greaterThan(positions[0].dy));
       } else {
         expect(positions.map((point) => point.dy).toSet(), hasLength(1));
-        expect(positions[2].dx, greaterThan(positions[1].dx));
+        expect(positions[1].dx, greaterThan(positions[0].dx));
       }
       await tapReportLabel(tester, ReportKind.shift.label);
       expect(find.text('Date Type'), findsOneWidget);
       expect(
         find.descendant(
-          of: cards[2],
+          of: cards[1],
           matching: find.byIcon(Icons.check_circle),
         ),
         findsOneWidget,
@@ -1262,7 +1338,7 @@ class _StartupBackend implements MillData {
   @override
   Future<List<RowData>> machineDay(DateTime date) async => [];
   @override
-  Future<RowData> reportOptions({DateTime? date, String? partyId}) async => {};
+  Future<RowData> reportOptions({required String partyId}) async => {};
   @override
   Future<void> close() => auth.events.close();
   @override
