@@ -104,6 +104,7 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   var _sheetKey = GlobalKey<_SheetState>();
   @override
   Widget build(BuildContext context) {
+    final ribDias = ref.watch(ribDiasProvider);
     super.build(context);
     ref.listen(
       revisionsProvider(Dataset.production).select((update) => update.value),
@@ -224,6 +225,7 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
                 key: _sheetKey,
                 job: job,
                 programs: rows(result['programs']),
+                ribDias: ribDias,
                 shift: shift!,
                 busy: busy,
                 onSave: save,
@@ -241,6 +243,7 @@ class _Sheet extends StatefulWidget {
     super.key,
     required this.job,
     required this.programs,
+    required this.ribDias,
     required this.shift,
     required this.busy,
     required this.onSave,
@@ -248,6 +251,7 @@ class _Sheet extends StatefulWidget {
   });
   final RowData job;
   final List<RowData> programs;
+  final Set<String> ribDias;
   final Shift shift;
   final bool busy;
   final Future<bool> Function(List<RowData>) onSave;
@@ -349,6 +353,7 @@ class _SheetState extends State<_Sheet> {
         else ...[
           for (final dia in sortedDias(
             widget.programs.map((p) => cellText(p['dia'])),
+            ribDias: widget.ribDias,
           ))
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -581,6 +586,7 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
     final provider = _entriesProvider((start, end, shift, jobId));
     final result = ref.watch(provider);
     final jobs = ref.watch(jobsProvider);
+    final ribDias = ref.watch(ribDiasProvider);
     final canEdit = ref.watch(operationsProvider) != null;
     return PageBody(
       children: [
@@ -675,6 +681,7 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
               final dia = compareDias(
                 a['dia']?.toString(),
                 b['dia']?.toString(),
+                ribDias: ribDias,
               );
               if (dia != 0) return dia;
               final day = cellText(

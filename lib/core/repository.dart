@@ -54,8 +54,17 @@ final activeDiasProvider = Provider.autoDispose<AsyncValue<List<String>>>(
   (ref) => ref
       .watch(registeredMachinesProvider)
       .whenData(
-        (machines) => sortedDias(machines.map(machineDiaValue).nonNulls),
+        (machines) => sortedDias(
+          machines.map(machineDiaValue).nonNulls,
+          ribDias: registeredRibDias(machines),
+        ),
       ),
+);
+
+final ribDiasProvider = Provider.autoDispose<Set<String>>(
+  (ref) => registeredRibDias(
+    ref.watch(registeredMachinesProvider).value ?? const [],
+  ),
 );
 
 final jobsProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
@@ -141,18 +150,13 @@ abstract interface class MillData {
     String? jobId,
     String? dia,
   });
-  Future<RowData> rangeReport(
-    DateTime? start,
-    DateTime? end, {
-    required Iterable<String> jobIds,
-    required Iterable<String> dias,
-  });
-  Future<RowData> reportOptions({
+  Future<RowData> productionReport({
     DateTime? start,
     DateTime? end,
-    required Iterable<String> jobIds,
-    required Iterable<String> dias,
     Shift? shift,
-    required bool includeDates,
+    String? partyId,
+    String? jobId,
+    String? dia,
   });
+  Future<RowData> reportOptions({DateTime? date, String? partyId});
 }

@@ -18,12 +18,46 @@ String? machineDiaValue(RowData? machine) =>
     machine?['dia_label'] as String? ?? machine?['dia']?.toString();
 
 final _diaParts = RegExp(r'[0-9]+|[^0-9]+');
+final _ribMarker = RegExp(
+  r'\brib\b|^rib(?=\d)|(\d[a-z]?)rib(?:\b|(?=[a-z]))',
+  caseSensitive: false,
+);
+final _diaSeparators = RegExp(r'[\s/_-]+');
 
-int compareDias(String? a, String? b) {
+bool isRibMachine(RowData machine) =>
+    _ribMarker.hasMatch(machineDiaValue(machine) ?? '') ||
+    _ribMarker.hasMatch(cellText(machine['type']));
+
+// A shared label remains normal if it is also registered on a normal machine.
+// Individual machine rows still sort by their own registrations.
+Set<String> registeredRibDias(Iterable<RowData> machines) {
+  final rib = <String>{};
+  final normal = <String>{};
+  for (final machine in machines) {
+    final dia = machineDiaValue(machine);
+    if (dia != null) (isRibMachine(machine) ? rib : normal).add(dia);
+  }
+  return rib.difference(normal);
+}
+
+int compareDias(
+  String? a,
+  String? b, {
+  Set<String> ribDias = const {},
+  bool? aIsRib,
+  bool? bIsRib,
+}) {
   if (a == null) return b == null ? 0 : 1;
   if (b == null) return -1;
-  final left = _diaParts.allMatches(a.toLowerCase()).iterator;
-  final right = _diaParts.allMatches(b.toLowerCase()).iterator;
+  final ribLeft = aIsRib ?? (_ribMarker.hasMatch(a) || ribDias.contains(a));
+  final ribRight = bIsRib ?? (_ribMarker.hasMatch(b) || ribDias.contains(b));
+  if (ribLeft != ribRight) return ribLeft ? 1 : -1;
+  String key(String dia) => dia
+      .toLowerCase()
+      .replaceAllMapped(_ribMarker, (match) => match[1] ?? '')
+      .replaceAll(_diaSeparators, '');
+  final left = _diaParts.allMatches(key(a)).iterator;
+  final right = _diaParts.allMatches(key(b)).iterator;
   while (left.moveNext()) {
     if (!right.moveNext()) return 1;
     final x = left.current[0]!;
@@ -36,11 +70,20 @@ int compareDias(String? a, String? b) {
   return right.moveNext() ? -1 : a.compareTo(b);
 }
 
-List<String> sortedDias(Iterable<String> values) =>
-    values.toSet().toList()..sort(compareDias);
+List<String> sortedDias(
+  Iterable<String> values, {
+  Set<String> ribDias = const {},
+}) =>
+    values.toSet().toList()
+      ..sort((a, b) => compareDias(a, b, ribDias: ribDias));
 
 int compareMachineDias(RowData a, RowData b) {
-  final dia = compareDias(machineDiaValue(a), machineDiaValue(b));
+  final dia = compareDias(
+    machineDiaValue(a),
+    machineDiaValue(b),
+    aIsRib: isRibMachine(a),
+    bIsRib: isRibMachine(b),
+  );
   if (dia != 0) return dia;
   final name = cellText(a['name']).compareTo(cellText(b['name']));
   return name != 0
@@ -48,8 +91,12 @@ int compareMachineDias(RowData a, RowData b) {
       : (a['id'] as int? ?? 0).compareTo(b['id'] as int? ?? 0);
 }
 
-int compareProgramDias(RowData a, RowData b) {
-  final dia = compareDias(a['dia']?.toString(), b['dia']?.toString());
+int compareProgramDias(RowData a, RowData b, {Set<String> ribDias = const {}}) {
+  final dia = compareDias(
+    a['dia']?.toString(),
+    b['dia']?.toString(),
+    ribDias: ribDias,
+  );
   if (dia != 0) return dia;
   return (a['position'] as num? ?? 0).compareTo(b['position'] as num? ?? 0);
 }

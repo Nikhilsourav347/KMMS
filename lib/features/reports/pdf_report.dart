@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -7,59 +8,56 @@ import 'pdf_report_layout.dart';
 import 'report_model.dart';
 
 const _blue = PdfColor.fromInt(0xFF3568A8);
-const _darkBlue = PdfColor.fromInt(0xFF244A7B);
 const _cream = PdfColor.fromInt(0xFFFFF8E7);
-const _ink = PdfColor.fromInt(0xFF202731);
-const _line = PdfColor.fromInt(0xFFDBD1BF);
-const _body = pw.TextStyle(fontSize: 8.5, color: _ink);
-final _title = pw.TextStyle(
+const _paleBlue = PdfColor.fromInt(0xFFEAF1FC);
+const _stripe = PdfColor.fromInt(0xFFF8FAFC);
+const _ink = PdfColor.fromInt(0xFF1E293B);
+const _muted = PdfColor.fromInt(0xFF64748B);
+const _line = PdfColor.fromInt(0xFFE2E8F0);
+const _body = pw.TextStyle(fontSize: 9.5, color: _ink);
+final _heading = pw.TextStyle(
   fontSize: 13,
   fontWeight: pw.FontWeight.bold,
-  color: _darkBlue,
+  color: _ink,
 );
 final _columnTitle = pw.TextStyle(
-  fontSize: 8,
+  fontSize: 9,
   fontWeight: pw.FontWeight.bold,
-  color: PdfColors.white,
+  color: _ink,
 );
-final _detailLabel = pw.TextStyle(
-  fontSize: 8,
-  fontWeight: pw.FontWeight.bold,
-  color: _darkBlue,
-);
-const _detailValue = pw.TextStyle(fontSize: 9.5, color: _ink);
+const _detailLabel = pw.TextStyle(fontSize: 8, color: _muted);
 
-final reportFormat = PdfPageFormat.a4.landscape;
+PdfPageFormat reportFormat(ReportRequest request) =>
+    request.byDia || (request.kind == ReportKind.shift && request.shift == null)
+    ? PdfPageFormat.a4.landscape
+    : PdfPageFormat.a4;
 
-pw.Table _table(
-  List<String> headers,
-  Iterable<List<String>> data, {
-  required int numericFrom,
-}) {
+pw.Table _table(PdfReportLayout layout, List<List<String>> records) {
+  final headers = layout.columns;
   pw.TableRow row(List<String> cells, int index, {bool header = false}) =>
       pw.TableRow(
         repeat: header,
         decoration: pw.BoxDecoration(
           color: header
-              ? _blue
+              ? _paleBlue
               : index.isOdd
-              ? _cream
+              ? _stripe
               : PdfColors.white,
         ),
         children: [
           for (final (i, cell) in cells.indexed)
             pw.Container(
-              alignment: i >= numericFrom
+              alignment: i >= layout.numericFrom
                   ? pw.Alignment.centerRight
                   : pw.Alignment.centerLeft,
-              padding: pw.EdgeInsets.symmetric(
-                horizontal: 5,
-                vertical: header ? 4 : 3,
+              padding: const pw.EdgeInsets.symmetric(
+                horizontal: 7,
+                vertical: 6,
               ),
               child: pw.Text(
                 cell,
                 style: header ? _columnTitle : _body,
-                textAlign: i >= numericFrom
+                textAlign: i >= layout.numericFrom
                     ? pw.TextAlign.right
                     : pw.TextAlign.left,
               ),
@@ -70,84 +68,101 @@ pw.Table _table(
   return pw.Table(
     children: [
       row(headers, 0, header: true),
-      for (final (i, cells) in data.indexed) row(cells, i),
+      for (final (i, cells) in records.indexed) row(cells, i),
     ],
     border: const pw.TableBorder(
-      horizontalInside: pw.BorderSide(color: _line, width: .35),
+      horizontalInside: pw.BorderSide(color: _line, width: .45),
       bottom: pw.BorderSide(color: _line, width: .5),
     ),
     columnWidths: {
       for (final (i, heading) in headers.indexed)
         i: pw.FlexColumnWidth(switch (heading) {
-          'Date' => 1.1,
-          'Party Name' => 1.45,
-          'Design' => 1.85,
-          'DIA' || 'Program' => .72,
+          'Date' => 1.02,
+          'Job Number' => .96,
+          'Party Name' => 1.4,
+          'Design' => layout.landscape ? 1.65 : 2.3,
           _ => 1.0,
         }),
     },
   );
 }
 
-pw.Widget _heading(String value) => pw.Padding(
-  padding: const pw.EdgeInsets.only(top: 12, bottom: 6),
-  child: pw.Text(value, style: _title),
-);
-
-pw.Table _jobDetailsBox(List<(String, String)> details) {
+pw.Table _jobDetails(List<(String, String)> details, int columns) {
   pw.Widget cell((String, String) detail) => pw.Padding(
-    padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    padding: const pw.EdgeInsets.symmetric(horizontal: 9, vertical: 5),
     child: pw.Column(
-      mainAxisSize: pw.MainAxisSize.min,
       crossAxisAlignment: pw.CrossAxisAlignment.start,
       children: [
         pw.Text(detail.$1, style: _detailLabel),
-        pw.SizedBox(height: 1),
-        pw.Text(detail.$2, style: _detailValue),
+        pw.SizedBox(height: 2),
+        pw.Text(detail.$2, style: _columnTitle),
       ],
     ),
   );
 
-  const border = pw.BorderSide(color: _line, width: .55);
   return pw.Table(
-    columnWidths: const {0: pw.FlexColumnWidth(), 1: pw.FlexColumnWidth()},
-    border: const pw.TableBorder(
-      top: border,
-      bottom: border,
-      left: border,
-      right: border,
-      horizontalInside: border,
-      verticalInside: border,
-    ),
+    columnWidths: {
+      for (var i = 0; i < columns; i++) i: const pw.FlexColumnWidth(),
+    },
     children: [
-      for (var i = 0; i < details.length; i += 2)
+      for (var i = 0; i < details.length; i += columns)
         pw.TableRow(
           decoration: const pw.BoxDecoration(color: _cream),
           children: [
-            cell(details[i]),
-            if (i + 1 < details.length) cell(details[i + 1]) else pw.SizedBox(),
+            for (var j = 0; j < columns; j++)
+              if (i + j < details.length)
+                cell(details[i + j])
+              else
+                pw.SizedBox(),
           ],
         ),
     ],
   );
 }
 
-pw.Widget _totals(List<PdfReportTotal> totals) => pw.Container(
-  padding: const pw.EdgeInsets.all(9),
-  decoration: const pw.BoxDecoration(color: _blue),
-  child: pw.Column(
-    mainAxisSize: pw.MainAxisSize.min,
+pw.Widget _band(String title) => pw.Container(
+  padding: const pw.EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+  color: _blue,
+  child: pw.Row(
     children: [
-      for (final (label, amount) in totals)
-        pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 2),
-          child: pw.Row(
-            children: [
-              pw.Expanded(child: pw.Text(label, style: _columnTitle)),
-              pw.Text('${kg(amount)} kg', style: _columnTitle),
-            ],
+      pw.Expanded(
+        child: pw.Text(
+          title,
+          style: pw.TextStyle(
+            fontSize: 11,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
           ),
         ),
+      ),
+    ],
+  ),
+);
+
+pw.Widget _total(PdfReportTotal total, {bool grand = false}) => pw.Container(
+  padding: pw.EdgeInsets.symmetric(horizontal: 9, vertical: grand ? 12 : 7),
+  color: grand ? _blue : _cream,
+  child: pw.Row(
+    children: [
+      pw.Expanded(
+        child: pw.Text(
+          total.$1,
+          style: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            fontSize: grand ? 11 : 9.5,
+            color: grand ? PdfColors.white : _ink,
+          ),
+        ),
+      ),
+      pw.SizedBox(width: 8),
+      pw.Text(
+        '${NumberFormat('#,##0.###', 'en_US').format(total.$2 / 1000)} kg',
+        style: pw.TextStyle(
+          fontWeight: pw.FontWeight.bold,
+          fontSize: grand ? 16 : 9.5,
+          color: grand ? PdfColors.white : _ink,
+        ),
+      ),
     ],
   ),
 );
@@ -155,41 +170,31 @@ pw.Widget _totals(List<PdfReportTotal> totals) => pw.Container(
 List<pw.Widget> _reportSections(PdfReportLayout layout) => [
   for (final section in layout.sections) ...[
     if (section.title case final title?) ...[
-      pw.NewPage(freeSpace: 120),
-      _heading(title),
+      pw.NewPage(freeSpace: layout.landscape ? 192 : 224),
+      pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 8, bottom: 6),
+        child: pw.Text(title, style: _heading),
+      ),
+      _jobDetails(section.details, layout.landscape ? 3 : 2),
     ],
-    if (section.details.isNotEmpty) _jobDetailsBox(section.details),
     for (final table in section.tables) ...[
-      if (table.title case final title?) ...[
-        pw.NewPage(freeSpace: 86),
-        _heading(title),
-      ],
-      _table(layout.columns, table.records, numericFrom: layout.numericFrom),
-      if (table.records.isEmpty)
-        pw.Padding(
-          padding: const pw.EdgeInsets.only(top: 6),
-          child: pw.Text('No production in the selected period.', style: _body),
-        ),
-      if (table.totals.isNotEmpty) ...[
-        pw.NewPage(freeSpace: 35),
-        pw.SizedBox(height: 5),
-        for (final (label, amount) in table.totals)
-          pw.Text('$label · ${kg(amount)} kg', style: _body),
-      ],
-    ],
-    if (section.totals.isNotEmpty) ...[
+      // Reserve space for the band, header and a wrapped first data row.
+      pw.NewPage(freeSpace: 98),
       pw.SizedBox(height: 8),
-      _totals(section.totals),
+      _band(table.title),
+      _table(layout, table.records),
+      _total(table.total),
+    ],
+    if (section.total case final total?) ...[
+      pw.SizedBox(height: 5),
+      _total(total),
     ],
   ],
-  if (layout.totals.isNotEmpty) ...[
-    pw.SizedBox(height: 8),
-    _totals(layout.totals),
-  ],
+  pw.SizedBox(height: 10),
+  _total(('GRAND TOTAL PRODUCTION', layout.report.period), grand: true),
 ];
 
 Future<Uint8List> buildReportPdf(ReportData report) async {
-  final request = report.request;
   if (!report.canExport) {
     throw StateError('No production records found for the selected filters.');
   }
@@ -200,10 +205,10 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
   final logo = pw.MemoryImage(
     image.buffer.asUint8List(image.offsetInBytes, image.lengthInBytes),
   );
+  final generatedDate = prettyDate(indiaTime(report.generated));
   final doc = pw.Document(
-    title: request.title,
+    title: report.request.title,
     author: companyName,
-    subject: report.reference,
     theme: pw.ThemeData.withFont(
       base: pw.Font.ttf(regular),
       bold: pw.Font.ttf(strong),
@@ -211,24 +216,30 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
   );
   doc.addPage(
     pw.MultiPage(
-      // A data-derived ceiling guards against a layout error in debug builds.
       maxPages:
-          layout.recordCount * 2 +
+          layout.recordCount +
           layout.sections.fold(
             8,
-            (sum, section) =>
-                sum + section.details.length + section.tables.length * 3,
+            (sum, section) => sum + section.tables.length * 3,
           ),
-      pageFormat: reportFormat,
-      margin: const pw.EdgeInsets.fromLTRB(34, 28, 34, 28),
-      header: (_) => pw.Container(
+      pageFormat: reportFormat(report.request),
+      margin: const pw.EdgeInsets.all(32),
+      header: (context) => pw.Container(
         margin: const pw.EdgeInsets.only(bottom: 12),
-        padding: const pw.EdgeInsets.all(11),
-        decoration: const pw.BoxDecoration(color: _blue),
+        padding: pw.EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: context.pageNumber == 1 ? 16 : 8,
+        ),
+        color: _blue,
         child: pw.Row(
           children: [
-            pw.Image(logo, width: 43, height: 43, fit: pw.BoxFit.contain),
-            pw.SizedBox(width: 11),
+            pw.Image(
+              logo,
+              width: context.pageNumber == 1 ? 46 : 34,
+              height: context.pageNumber == 1 ? 46 : 34,
+              fit: pw.BoxFit.contain,
+            ),
+            pw.SizedBox(width: 13),
             pw.Expanded(
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -236,18 +247,15 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
                   pw.Text(
                     companyName.toUpperCase(),
                     style: pw.TextStyle(
-                      color: _cream,
-                      fontSize: 18,
+                      color: PdfColors.white,
+                      fontSize: 21,
                       fontWeight: pw.FontWeight.bold,
                     ),
                   ),
-                  pw.SizedBox(height: 2),
+                  pw.SizedBox(height: 3),
                   pw.Text(
-                    request.title,
-                    style: const pw.TextStyle(
-                      color: PdfColors.white,
-                      fontSize: 11,
-                    ),
+                    report.request.title,
+                    style: const pw.TextStyle(color: _cream, fontSize: 12),
                   ),
                 ],
               ),
@@ -261,26 +269,26 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
           pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
-              pw.Text(companyName, style: _body),
+              pw.Text(companyName, style: _detailLabel),
+              pw.Text('Generated $generatedDate (IST)', style: _detailLabel),
               pw.Text(
                 'Page ${context.pageNumber} of ${context.pagesCount}',
-                style: _body,
+                style: _detailLabel,
               ),
             ],
           ),
         ],
       ),
       build: (_) => [
-        for (final filter in request.filterLines)
-          pw.Padding(
-            padding: const pw.EdgeInsets.only(bottom: 4),
-            child: pw.Text(filter, style: _body),
+        pw.Text('Report date · $generatedDate (IST)', style: _columnTitle),
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 4),
+          child: pw.Text(
+            report.request.filterLines.join('  |  '),
+            style: _body,
           ),
-        pw.Text(
-          'Generated ${dbTimeLabel(report.generated.toIso8601String())}  |  ${report.reference}',
-          style: _body,
         ),
-        pw.SizedBox(height: 10),
+        pw.SizedBox(height: 7),
         ..._reportSections(layout),
       ],
     ),

@@ -52,6 +52,45 @@ void main() {
     );
   });
 
+  test('RIB registrations sort after every normal DIA', () {
+    final machines = <RowData>[
+      {'dia': '26', 'type': 'Single Rib'},
+      {'dia': '28A RIB'},
+      {'dia': '28RIB'},
+      {'dia': '32A-RIB'},
+      {'dia': '32', 'type': 'Single Rib'},
+      {'dia': '32', 'type': 'Single Jersey'},
+      {'dia': '24', 'type': 'Single Jersey'},
+      {'dia': '28A', 'type': 'Single Jersey'},
+      {'dia': '28', 'type': 'Single Jersey'},
+      {'dia': '36', 'type': 'Single Jersey'},
+    ];
+    final ribs = registeredRibDias(machines);
+    expect(sortedDias(machines.map(machineDiaValue).nonNulls, ribDias: ribs), [
+      '24',
+      '28',
+      '28A',
+      '32',
+      '36',
+      '26',
+      '28RIB',
+      '28A RIB',
+      '32A-RIB',
+    ]);
+    machines.sort(compareMachineDias);
+    expect(machines[3]['type'], 'Single Jersey');
+    expect(machines[8]['type'], 'Single Rib');
+    expect(compareDias('24', '100'), lessThan(0));
+    expect(compareDias('RIB24', '100'), greaterThan(0));
+    expect(
+      compareProgramDias(
+        {'dia': '24', 'specification': 'Rib'},
+        {'dia': '36', 'specification': 'Single Jersey'},
+      ),
+      lessThan(0),
+    );
+  });
+
   test('each role receives its required module set', () {
     expect(
       Module.values.where((m) => m.availableTo(StaffRole.manager)),

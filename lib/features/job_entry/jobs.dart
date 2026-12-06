@@ -206,6 +206,7 @@ class _JobDetails extends ConsumerWidget {
     final details = gone
         ? AsyncData(rows(job['programs']))
         : ref.watch(provider);
+    final ribDias = ref.watch(ribDiasProvider);
     final status = gone
         ? 'Deleted'
         : summary['archived_at'] != null
@@ -229,7 +230,7 @@ class _JobDetails extends ConsumerWidget {
               loadView(details, (programs) {
                 final ordered = [
                   ...(programs.isEmpty ? rows(job['programs']) : programs),
-                ]..sort(compareProgramDias);
+                ]..sort((a, b) => compareProgramDias(a, b, ribDias: ribDias));
                 return Column(
                   children: [
                     for (final p in ordered)
@@ -438,9 +439,10 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
   Widget build(BuildContext context) {
     final catalog = ref.watch(activeDiasProvider);
     final active = catalog.value ?? const <String>[];
+    final ribDias = ref.watch(ribDiasProvider);
     final orderedPrograms = programs.indexed.toList()
       ..sort((a, b) {
-        final dia = compareDias(a.$2.dia, b.$2.dia);
+        final dia = compareDias(a.$2.dia, b.$2.dia, ribDias: ribDias);
         return dia != 0 ? dia : a.$1.compareTo(b.$1);
       });
     return PopScope(

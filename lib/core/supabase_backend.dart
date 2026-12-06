@@ -608,36 +608,29 @@ class SupabaseMill implements MillData, StaffOperations {
           as RowData;
 
   @override
-  Future<RowData> rangeReport(
+  Future<RowData> productionReport({
     DateTime? start,
-    DateTime? end, {
-    required Iterable<String> jobIds,
-    required Iterable<String> dias,
+    DateTime? end,
+    Shift? shift,
+    String? partyId,
+    String? jobId,
+    String? dia,
   }) async =>
-      await _rpc('ukm_report_selection', {
+      await _rpc('ukm_production_report', {
             'p_start': start == null ? null : isoDate(start),
             'p_end': end == null ? null : isoDate(end),
-            'p_jobs': jobIds.isEmpty ? null : jobIds.toList(),
-            'p_dias': dias.isEmpty ? null : dias.toList(),
+            'p_shift': shift?.name,
+            'p_party': partyId,
+            'p_job': jobId,
+            'p_dia': dia,
           })
           as RowData;
 
   @override
-  Future<RowData> reportOptions({
-    DateTime? start,
-    DateTime? end,
-    required Iterable<String> jobIds,
-    required Iterable<String> dias,
-    Shift? shift,
-    required bool includeDates,
-  }) async =>
-      await _rpc('ukm_report_options', {
-            'p_start': start == null ? null : isoDate(start),
-            'p_end': end == null ? null : isoDate(end),
-            'p_jobs': jobIds.isEmpty ? null : jobIds.toList(),
-            'p_dias': dias.isEmpty ? null : dias.toList(),
-            'p_shift': shift?.name,
-            'p_dates': includeDates,
+  Future<RowData> reportOptions({DateTime? date, String? partyId}) async =>
+      await _rpc('ukm_report_picker_options', {
+            'p_date': date == null ? null : isoDate(date),
+            'p_party': partyId,
           })
           as RowData;
 }
