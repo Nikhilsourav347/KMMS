@@ -51,7 +51,7 @@ begin
   perform public.ukm_save_production(b,d+2,'morning',jsonb_build_array(
     jsonb_build_object('program_id',p3,'quantity_kg',7)));
 
-  result := public.ukm_report_picker_options(d,null);
+  result := public.ukm_report_picker_options(d,party);
   if jsonb_array_length(result->'jobs')<>1 or result#>>'{jobs,0,id}'<>a::text
     or result->'job_dias'<>jsonb_build_array(jsonb_build_object('job_id',a,'dia','28A RIB')) then
     raise exception 'Date picker lost the completed job or duplicated a shared DIA.';
@@ -63,12 +63,16 @@ begin
     raise exception 'Party picker included an unrelated job or omitted an ongoing job.';
   end if;
 
-  result := public.ukm_production_report(d,d,null,null,a,'28A RIB');
+  result := public.ukm_production_report(d,d,null,party,a,'28A RIB');
   if jsonb_array_length(result->'programs')<>2 or jsonb_array_length(result->'days')<>2
     or (select sum((r->>'morning_kg')::numeric+(r->>'night_kg')::numeric)
         from jsonb_array_elements(result->'days') r) is distinct from 84.875
     or (select (r->>'cumulative_kg')::numeric from jsonb_array_elements(result->'days') r
         where r->>'program_id'=p1::text) is distinct from 100
+    or exists (select 1 from jsonb_array_elements(result->'days') r
+        where (r->>'production_date')::date is distinct from d)
+    or (select (r->>'balance_kg')::numeric from jsonb_array_elements(result->'programs') r
+        where r->>'id'=p2::text) is distinct from 5
     or (result#>>'{jobs,0,completed}')::boolean is distinct from true
     or (result#>>'{jobs,0,completed_as_of}')::boolean is distinct from false then
     raise exception 'Job report merged shared-DIA programs or confused period and current totals.';

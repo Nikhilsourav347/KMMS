@@ -35,13 +35,13 @@ final _partiesProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
       );
 });
 
-final _optionsProvider = FutureProvider.autoDispose.family<RowData, String>((
-  ref,
-  partyId,
-) {
-  ref.watch(_productionRevision.select((value) => value.value));
-  return ref.watch(repositoryProvider).reportOptions(partyId: partyId);
-});
+final _optionsProvider = FutureProvider.autoDispose
+    .family<RowData, ({String partyId, DateTime? date})>((ref, filters) {
+      ref.watch(_productionRevision.select((value) => value.value));
+      return ref
+          .watch(repositoryProvider)
+          .reportOptions(partyId: filters.partyId, date: filters.date);
+    });
 
 class ReportsScreen extends ConsumerStatefulWidget {
   const ReportsScreen({super.key});
@@ -52,6 +52,7 @@ class ReportsScreen extends ConsumerStatefulWidget {
 
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   ReportKind kind = ReportKind.job;
+  DateTime? jobDate;
   DateTime start = indiaToday();
   DateTime end = indiaToday();
   bool isRange = false;
@@ -89,10 +90,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     if (kind == selected) return;
     _edit(() {
       kind = selected;
+      jobDate = null;
       start = end = indiaToday();
       isRange = false;
       shift = null;
       partyId = null;
+      jobId = dia = _all;
+    });
+  }
+
+  void _selectJobDate(DateTime? date) {
+    if (date == jobDate) return;
+    _edit(() {
+      jobDate = date;
       jobId = dia = _all;
     });
   }
@@ -151,7 +161,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final selectedParty = partyId;
     final optionsKey =
         selectedParty != null && partyNames.containsKey(selectedParty)
-        ? _optionsProvider(selectedParty)
+        ? _optionsProvider((partyId: selectedParty, date: jobDate))
         : null;
     final options = optionsKey == null ? null : ref.watch(optionsKey);
     final payload = options?.value;
@@ -180,6 +190,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final request = isJob
         ? ReportRequest(
             kind: kind,
+            start: jobDate,
+            end: jobDate,
             partyId: selectedParty,
             partyName: partyNames[selectedParty],
             jobId: jobId == _all ? null : jobId,
@@ -209,6 +221,25 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (isJob) ...[
+                    _ChoiceField(
+                      label: 'Production Date',
+                      options: const {
+                        false: 'All Dates',
+                        true: 'Specific Date',
+                      },
+                      value: jobDate != null,
+                      onChanged: (specific) =>
+                          _selectJobDate(specific ? indiaToday() : null),
+                    ),
+                    if (jobDate != null) ...[
+                      const SizedBox(height: 14),
+                      DateField(
+                        'Select Production Date',
+                        jobDate,
+                        _selectJobDate,
+                      ),
+                    ],
+                    const SizedBox(height: 14),
                     loadView(
                       parties!,
                       (_) => _ReportPicker(
@@ -250,7 +281,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       }),
                     ),
                     if (options?.hasValue == true && jobNames.isEmpty)
-                      const Text('No jobs belong to this party.'),
+                      Text(
+                        jobDate == null
+                            ? 'No jobs belong to this party.'
+                            : 'No jobs recorded production for this party on the selected date.',
+                      ),
                     const SizedBox(height: 14),
                     _ReportPicker(
                       label: 'DIA',
@@ -625,7 +660,7 @@ Iterable<Widget> _reportWidgets(ReportData report) sync* {
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 8),
-        Text(report.request.filterLines.join('  •  ')),
+        Text(report.request.filterLines().join('  •  ')),
         const SizedBox(height: 12),
         _TintBlock(
           child: Text(

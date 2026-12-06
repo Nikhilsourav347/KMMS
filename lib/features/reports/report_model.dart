@@ -38,13 +38,16 @@ class ReportRequest {
     null => null,
   };
 
-  List<String> get filterLines => [
+  String get jobDateLabel =>
+      'Production Date · ${productionPeriod ?? 'All Dates'}';
+
+  List<String> filterLines({bool includeJobDate = true}) => [
+    if (!isShift && includeJobDate) jobDateLabel,
     if (partyName case final name?) 'Party · $name',
-    if (productionPeriod case final period?) 'Production period · $period',
-    if (isShift)
-      shift == null ? 'Both shifts' : '${shift!.label} shift'
-    else ...[
-      'Production period · Complete job history',
+    if (isShift) ...[
+      if (productionPeriod case final period?) 'Production period · $period',
+      shift == null ? 'Both shifts' : '${shift!.label} shift',
+    ] else ...[
       jobNumber ?? 'All Jobs',
       dia == null ? 'All DIA' : 'DIA $dia',
     ],
@@ -54,7 +57,8 @@ class ReportRequest {
     final scope = switch (kind) {
       ReportKind.job =>
         'Job_${partyName ?? 'Production'}_${jobNumber ?? 'All'}'
-            '${dia == null ? '' : '_DIA_$dia'}',
+            '${dia == null ? '' : '_DIA_$dia'}'
+            '${start == null ? '' : '_${isoDate(start!)}'}',
       ReportKind.shift =>
         'DIA_${shift?.label ?? 'Both'}_${isoDate(start!)}'
             '${isRange ? '_to_${isoDate(end!)}' : ''}',

@@ -266,7 +266,9 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
                   ),
                   pw.SizedBox(height: 3),
                   pw.Text(
-                    report.request.title,
+                    report.request.isShift
+                        ? report.request.title
+                        : '${report.request.title} · ${report.request.jobDateLabel}',
                     style: pw.TextStyle(
                       color: PdfColors.white,
                       fontSize: 12,
@@ -300,7 +302,7 @@ Future<Uint8List> buildReportPdf(ReportData report) async {
         pw.Padding(
           padding: const pw.EdgeInsets.only(top: 4),
           child: pw.Text(
-            report.request.filterLines.join('  |  '),
+            report.request.filterLines(includeJobDate: false).join('  |  '),
             style: _body,
           ),
         ),

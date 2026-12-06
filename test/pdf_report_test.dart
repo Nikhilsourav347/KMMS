@@ -137,7 +137,8 @@ void main() {
       expect(section.tables.single.total.$2, 10750);
       expect(section.total, ('Job QA-001 Production Total', 10750));
       expect(section.details, contains(('DIA', '28')));
-      expect(data.request.filterLines, contains('Party · $_party'));
+      expect(data.request.filterLines(), contains('Party · $_party'));
+      expect(data.request.jobDateLabel, 'Production Date · All Dates');
       expect(data.request.filename, contains('QA-001_DIA_28'));
       expect(data.period, 10750);
       expect(
@@ -146,6 +147,37 @@ void main() {
       );
       expect(layout.landscape, isFalse);
       await checkPdf(data, 'job');
+    },
+  );
+
+  test(
+    'a selected job date prints only its production and the balance at cutoff',
+    () async {
+      final data = report(
+        ReportRequest(
+          kind: ReportKind.job,
+          start: date,
+          end: date,
+          partyId: 'party',
+          partyName: _party,
+          jobId: 'job-1',
+          jobNumber: 'QA-001',
+        ),
+        programs.take(1).toList(),
+        days.take(1).toList(),
+      );
+      expect(data.request.jobDateLabel, 'Production Date · 25 Nov 2026');
+      expect(data.request.filterLines().first, data.request.jobDateLabel);
+      final layout = PdfReportLayout(data);
+      final table = layout.sections.single.tables.single;
+      expect(table.records.single.first, '25 Nov 2026');
+      expect(table.records.single.skip(2), ['5.375', '15.375', '34.625']);
+      expect(
+        layout.sections.single.details,
+        contains(('Remaining Balance', '34.625 kg')),
+      );
+      expect(data.period, 5375);
+      await checkPdf(data, 'job-specific-date');
     },
   );
 

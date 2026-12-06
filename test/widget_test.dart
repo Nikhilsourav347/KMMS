@@ -30,6 +30,7 @@ class _ProductionFixture implements MillData {
   final productionReportCalls =
       <(DateTime?, DateTime?, Shift?, String?, String?, String?)>[];
   final extraReportJobs = <RowData>[];
+  final reportDatesByJob = <String, Set<DateTime>>{};
   final testJob = <String, dynamic>{
     'id': 'test',
     'job_number': 'QA-024',
@@ -83,9 +84,17 @@ class _ProductionFixture implements MillData {
   ];
 
   @override
-  Future<RowData> reportOptions({required String partyId}) async {
+  Future<RowData> reportOptions({
+    required String partyId,
+    DateTime? date,
+  }) async {
     final matches = (await jobs())
-        .where((job) => job['party_id'] == partyId)
+        .where(
+          (job) =>
+              job['party_id'] == partyId &&
+              (date == null ||
+                  (reportDatesByJob[job['id']]?.contains(date) ?? true)),
+        )
         .toList();
     final ids = matches.map((job) => job['id']).toSet();
     return {
@@ -122,7 +131,10 @@ class _ProductionFixture implements MillData {
     final selected = (await jobs()).where(
       (job) =>
           (partyId == null || job['party_id'] == partyId) &&
-          (jobId == null || job['id'] == jobId),
+          (jobId == null || job['id'] == jobId) &&
+          (start == null ||
+              start != end ||
+              (reportDatesByJob[job['id']]?.contains(start) ?? true)),
     );
     final payloads = [
       for (final job in selected)
@@ -147,8 +159,19 @@ class _ProductionFixture implements MillData {
         .map((link) => link.dia);
     if (dias.isEmpty) return {};
     final days = start == null ? historyDays : 1;
-    final latest = start ?? indiaToday();
+    final today = indiaToday();
+    final latest = start ?? today;
     final first = DateTime(latest.year, latest.month, latest.day - days + 1);
+    final daysBeforeToday = DateTime.utc(
+      today.year,
+      today.month,
+      today.day,
+    ).difference(DateTime.utc(latest.year, latest.month, latest.day)).inDays;
+    final openingDays = (historyDays - daysBeforeToday - days).clamp(
+      0,
+      historyDays - 1,
+    );
+    final dailyAmount = shift == Shift.morning ? 5 : 25;
     final program = {
       'id': 'program-$id',
       'job_id': id,
@@ -161,7 +184,7 @@ class _ProductionFixture implements MillData {
       'specification': 'Export fixture design',
       'ordered_kg': 100,
       'period_kg': 20,
-      'produced_kg': (shift == Shift.morning ? 5 : 25) * days,
+      'produced_kg': dailyAmount * (openingDays + days),
       'completed': (job ?? testJob)['completed'] == true,
       'job_date': isoDate(indiaToday()),
     };
@@ -197,7 +220,7 @@ class _ProductionFixture implements MillData {
             'production_date': isoDate(
               DateTime(first.year, first.month, first.day + i),
             ),
-            'cumulative_kg': (shift == Shift.morning ? 5 : 25) * (i + 1),
+            'cumulative_kg': dailyAmount * (openingDays + i + 1),
           },
       ],
       'jobs': [
@@ -914,6 +937,12 @@ void main() {
       ]);
     addTearDown(store.close);
     await openReports(tester, store);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('All Dates')))
+          .selected,
+      isTrue,
+    );
     expect(find.byType(DateField), findsNothing);
     expect(find.text('Party-wise Report'), findsNothing);
     expect(
@@ -1025,6 +1054,81 @@ void main() {
     expect(find.text('All DIA'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'job report limits records to the selected day and keeps its historical balance',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1180, 1650));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final today = indiaToday();
+      final yesterday = DateTime(today.year, today.month, today.day - 1);
+      final store = _ProductionFixture()
+        ..reportHasData = true
+        ..historyDays = 3
+        ..extraReportJobs.add({
+          'id': 'other',
+          'party_id': 'party-1',
+          'job_number': 'QA-OTHER',
+        })
+        ..programDias.add((jobId: 'other', dia: '34'))
+        ..reportDatesByJob['other'] = {today};
+      addTearDown(store.close);
+      await openReports(tester, store);
+      expect(
+        tester.getTopLeft(find.text('All Dates')).dx,
+        lessThan(tester.getTopLeft(find.text('Specific Date')).dx),
+      );
+      expect(
+        tester.getTopLeft(find.text('Production Date')).dy,
+        lessThan(tester.getTopLeft(find.text('Party Name')).dy),
+      );
+      expect(find.text('Date Range'), findsNothing);
+      await tapReportLabel(tester, 'Select Party Name');
+      await tapReportLabel(tester, 'Fixture party');
+      await tapReportLabel(tester, 'Generate Report');
+      expect(find.text('Generate PDF'), findsOneWidget);
+      await tapReportLabel(tester, 'Specific Date');
+      expect(find.text('Generate PDF'), findsNothing);
+      expect(
+        tester.widget<DateField>(dateField('Select Production Date')).value,
+        today,
+      );
+      await setReportDate(tester, 'Select Production Date', yesterday);
+      await tapReportLabel(tester, 'All Jobs');
+      expect(find.text('QA-OTHER'), findsNothing);
+      await tapReportLabel(tester, 'QA-024');
+      await tapReportLabel(tester, 'All DIA');
+      await tapReportLabel(tester, '30A');
+      await tapReportLabel(tester, 'Generate Report');
+      expect(store.productionReportCalls.last, (
+        yesterday,
+        yesterday,
+        null,
+        'party-1',
+        'test',
+        '30A',
+      ));
+      expect(find.text('Total selected production · 25 kg'), findsOneWidget);
+      expect(
+        find.textContaining('Cumulative 50 kg · Balance 50 kg'),
+        findsOneWidget,
+      );
+      final table = find.byType(DataTable);
+      expect(tester.widget<DataTable>(table).rows, hasLength(1));
+      expect(
+        find.descendant(of: table, matching: find.text(prettyDate(yesterday))),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: table, matching: find.text(prettyDate(today))),
+        findsNothing,
+      );
+      expect(find.text('Generate PDF'), findsOneWidget);
+      await tapReportLabel(tester, 'All Dates');
+      expect(find.byType(DateField), findsNothing);
+      expect(find.text('Generate PDF'), findsNothing);
+    },
+  );
 
   testWidgets(
     'date and shift report uses both date modes and always groups by DIA',
@@ -1338,7 +1442,10 @@ class _StartupBackend implements MillData {
   @override
   Future<List<RowData>> machineDay(DateTime date) async => [];
   @override
-  Future<RowData> reportOptions({required String partyId}) async => {};
+  Future<RowData> reportOptions({
+    required String partyId,
+    DateTime? date,
+  }) async => {};
   @override
   Future<void> close() => auth.events.close();
   @override
