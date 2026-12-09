@@ -1,48 +1,57 @@
-# Unique Knitting Mills
+# KMMS · Knitting Machine Management System
 
-KMMS tracks machine status, bookings, knitting jobs and shift production for Unique Knitting Mills. Staff use it to plan machine capacity, check production against ordered quantities and generate company PDFs. [Open the GitHub Pages app](https://nikhilsourav347.github.io/KMMS/)
+A Flutter and Supabase web app for managing knitting operations, from machine availability and bookings to shift production and PDF reporting.
 
-## Staff workflows
+KMMS is a staff-only application. This repository documents how it works; it is not a public demo. This README contains no production records, sample records, credentials, or screenshots.
 
-- **Admin** manages staff accounts and the machine registry, views running status and job history, manages calendar bookings, and generates reports.
-- **Manager** updates running status, manages calendar bookings, enters jobs and production, and generates reports. The shift date for Night production is the date the shift starts.
-- Both roles have an inbox. Supabase routes events by role and tracks which notifications each user has read.
+## How it works
 
-- **Job-wise** starts with All Dates or Specific Date. Choose all jobs or one job and all DIAs or one DIA. Ongoing, completed and archived jobs are available. The preview and PDF group programs by DIA, and the job PDF can show separate Day and Night columns.
-- **Date and Shift-wise** starts with the production date. Choose Day, Night or Both, then choose a job or All Jobs, and a DIA or All DIA. Select **Generate Report** to see the result.
-- **Date Range** starts with From Date and To Date. In Job Number-wise mode, choose jobs and then DIAs. In DIA-wise mode, choose DIAs and jobs for separate DIA tables and daily PDF totals. Both modes support All Jobs and All DIA.
+| Workflow | What staff can do |
+| --- | --- |
+| Machine status | View daily running or stopped status. Managers can update status; administrators maintain the machine registry. |
+| Program schedule | View and manage machine bookings by date and diameter (DIA). |
+| Job entry | Record a knitting job with one or more program lines, each with its own DIA, design, and ordered quantity. |
+| Production entry | Record production by job, program, date, and shift. For a night shift, use the date it starts. |
+| Reports | Preview job-wise, date-and-shift, or date-range reports before generating PDFs. Reports support job and DIA filtering. Job-wise reports default to All Dates and let staff select a specific production date. |
+
+Admins manage staff access and machines. Managers handle day-to-day jobs and production. Both roles have a staff inbox for operational updates.
 
 ## Architecture
 
-The Flutter/Dart client uses Riverpod to load operational data and refresh screens. Supabase provides PostgreSQL, email/password Auth, Realtime and Cron. A TypeScript Edge Function provisions staff accounts. The Dart `pdf` package builds branded reports, and `printing` provides preview and print support.
+- **Flutter / Dart** for the interface, **Riverpod** for state, and `pdf` / `printing` for reporting.
+- **Supabase** for PostgreSQL, email/password authentication, Realtime updates, and scheduled machine status resets. Database policies and role checks enforce staff access.
+- A server-side Edge Function provisions staff accounts after checking the caller's active Admin role.
+- **GitHub Actions** builds the web app and deploys it to GitHub Pages.
 
-- `lib/app/` starts the app, restores sessions and routes staff to the modules their role can access.
-- `lib/core/` defines the repository and providers. `supabase_backend.dart` handles auth, database calls and the session-scoped Realtime channel. `domain.dart` contains shift dates, quantity conversion and natural DIA ordering.
-- `lib/features/` contains the feature screens. In `reports/`, `report_model.dart` builds shared row calculations and preview sections, while `pdf_report_layout.dart` and `pdf_report.dart` arrange and render the PDF.
-- `supabase/` contains incremental migrations, SQL tests, the recovery template and `functions/ukm-create-account/`. `test/` contains Flutter workflow, navigation, auth and report tests.
+| Path | Purpose |
+| --- | --- |
+| `lib/app/` | App startup, session restoration, and navigation |
+| `lib/core/` | Domain models, backend integration, and state management |
+| `lib/features/` | Staff screens and report generation |
+| `supabase/` | Database migrations, SQL tests, and staff provisioning function |
+| `test/` | Flutter tests for workflows, navigation, authentication, and reports |
+| `docs/supabase-setup.md` | Backend configuration and deployment instructions |
 
-On sign-in and session restore, `ukm_profile` checks the user's active staff profile. Choosing the wrong role at login signs the user out. PostgreSQL row-level security and role checks in write functions enforce access at the database. `ukm-create-account` checks the caller's active Admin role before using server-side credentials to provision an account.
+Machine status updates carry a revision so older events do not overwrite newer state. Report previews and PDFs share the same calculation model so both use the same quantities and filters.
 
-The app listens on a single Supabase Realtime channel for operational and inbox changes. Events refresh the affected Riverpod providers. Machine status updates carry a revision so the app can ignore stale events, and a reconnect reloads the current state.
+## Local development
 
-## Data and database functions
-
-- `auth.users` links to `profiles`. A party has many `jobs`, each job has one or more `job_programs`, and each program has its own DIA, design and ordered quantity. `production_entries` belong to a program and are keyed by production date and shift.
-- `machines` link to `schedules` and status records. `daily_machine_status` holds current daily state, with older status/history tables supplying fallback data. `ukm_events` stores notifications, and `ukm_event_reads` tracks per-user read state.
-- `ukm_jobs` and `ukm_program_totals` summarize current completion and production. `ukm_report_options` builds the linked job, DIA and production date choices.
-- `ukm_save_job`, `ukm_production_sheet` and `ukm_save_production` validate job changes and load or save shift quantities. `ukm_report_selection` drives all three reports and uses the production entry date to calculate period output and balances through the selected end date.
-- `ukm_machine_day` and `ukm_write_running` read and update daily status. `ukm_calendar` and `ukm_manage_booking` load, book and cancel machine dates. `ukm_inbox` and `ukm_mark_read` manage notification visibility and read state.
-- Supabase Cron calls `ukm_reset_daily_machine_status` at **09:30 and 21:00 IST**. It stops running machines, preserves updates made after the scheduled cutoff and records one notification per reset. `ukm_reset_shift` handles rollover for the older shift-status model.
-
-## Local setup and deployment
-
-Install Flutter 3.38.6 or newer and Chrome for web development. Follow the [Supabase setup guide](docs/supabase-setup.md) to configure the project and create the ignored `config.local.json` with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Keep privileged keys on the server.
+Use Flutter **3.38.6** to match the deployment workflow, and install Chrome for web development.
 
 ```powershell
 flutter pub get
 flutter analyze
 flutter test
+```
+
+To run the app with a backend, use a **separate, non-production Supabase project**. Follow the [Supabase setup guide](docs/supabase-setup.md) to configure it and create the ignored `config.local.json` with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Never commit service-role keys or database passwords.
+
+```powershell
 flutter run -d chrome --web-port 8080 --dart-define-from-file=config.local.json
 ```
 
-GitHub Actions builds and deploys the Flutter web app to `/KMMS/` on pushes to `main`. Configure the two client values as Actions variables. For Android builds, install the Android SDK and follow the signing and build steps in the [deployment guide](docs/supabase-setup.md#deploy-the-cloud-build).
+Do not use the live database for test accounts, machine changes, bookings, or production-entry checks.
+
+## Deployment
+
+The [GitHub Pages workflow](.github/workflows/deploy-pages.yml) builds and publishes the Flutter web app under `/KMMS/` on pushes to `main`. Run analysis and tests before merging. Follow the [deployment guide](docs/supabase-setup.md#deploy-the-cloud-build) for configuration and Android build instructions.
