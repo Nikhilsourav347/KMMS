@@ -79,6 +79,7 @@ class ReportSection {
     this.summary = const [],
     this.reason,
     this.dailyTotal,
+    this.shiftTotals = const [],
   });
 
   final String title;
@@ -86,6 +87,7 @@ class ReportSection {
   final List<ReportField> info, summary;
   final String? reason;
   final ReportTotal? dailyTotal;
+  final List<ReportTotal> shiftTotals;
 }
 
 class _ProductionRecord {
@@ -121,19 +123,34 @@ class ReportData {
 
   late final List<_ProductionRecord> _production = [
     for (final entry in _entries)
-      if (_programs[entry['program_id']] case final program?)
-        if (_jobs[program['job_id']] case final job?)
-          _ProductionRecord(entry, program, job),
+      if (!request.isShift || _matchesShiftRequest(entry))
+        if (_programs[entry['program_id']] case final program?)
+          if (_jobs[program['job_id']] case final job?)
+            _ProductionRecord(entry, program, job),
   ]..sort(_compareProduction);
 
+  bool _matchesShiftRequest(RowData entry) {
+    if (request.shift != null && entry['shift'] != request.shift!.name) {
+      return false;
+    }
+    final date = entry['production_date'] as String;
+    final first = request.start;
+    final last = request.end ?? first;
+    return (first == null || date.compareTo(isoDate(first)) >= 0) &&
+        (last == null || date.compareTo(isoDate(last)) <= 0);
+  }
+
+  List<Shift> get _shifts =>
+      request.shift == null ? Shift.values : [request.shift!];
+
   List<String> get columns => request.isShift
-      ? const [
+      ? [
           'S.No',
           'Job No.',
           'Party Name',
           'Design',
-          'Shift',
-          'Production (kg)',
+          for (final shift in _shifts) '${shift.label} Shift (kg)',
+          'Total Production (kg)',
         ]
       : const [
           'S.No',
@@ -143,11 +160,13 @@ class ReportData {
           'Cumulative (kg)',
           'Balance (kg)',
         ];
-  int get numericFrom => request.isShift ? 5 : 3;
+  int get numericFrom => request.isShift ? 4 : 3;
   List<double> get columnWeights => request.isShift
-      ? const [.55, .9, 1.7, 2, .75, 1.1]
+      ? [.55, .9, 1.7, 2, for (final _ in _shifts) 1.1, 1.3]
       : const [.55, 1.2, .72, 1.15, 1.15, 1];
-  int get recordCount => _production.length;
+  int get recordCount => request.isShift
+      ? sections.fold(0, (sum, section) => sum + section.records.length)
+      : _production.length;
   bool get canExport => sections.isNotEmpty;
   late final int period = _production.fold(
     0,
@@ -196,25 +215,68 @@ class ReportData {
     ];
   }
 
-  ReportSection _dateSection(DateTime date, List<_ProductionRecord> records) =>
-      ReportSection(
-        title: 'Date: ${_reportDate.format(date)}',
-        records: [
-          for (final (index, record) in records.indexed)
-            [
-              '${index + 1}',
-              record.jobNumber,
-              record.party,
-              record.design,
-              record.shift.label,
-              kg(record.quantity),
-            ],
-        ],
-        dailyTotal: (
-          'Total Production of the Day',
-          records.fold(0, (sum, record) => sum + record.quantity),
-        ),
+  ReportSection _dateSection(DateTime date, List<_ProductionRecord> records) {
+    final grouped =
+        <
+          (String, String, String),
+          ({_ProductionRecord record, Map<Shift, int> quantities})
+        >{};
+    final totals = <Shift, int>{};
+    for (final record in records) {
+      final key = (
+        record.date,
+        record.job['id'] as String,
+        record.program['id'] as String,
       );
+      final group = grouped.putIfAbsent(
+        key,
+        () => (record: record, quantities: <Shift, int>{}),
+      );
+      group.quantities.update(
+        record.shift,
+        (quantity) => quantity + record.quantity,
+        ifAbsent: () => record.quantity,
+      );
+      totals.update(
+        record.shift,
+        (quantity) => quantity + record.quantity,
+        ifAbsent: () => record.quantity,
+      );
+    }
+    final groups = grouped.values.toList()
+      ..sort((a, b) {
+        final job = a.record.jobNumber.compareTo(b.record.jobNumber);
+        if (job != 0) return job;
+        final jobId = (a.record.job['id'] as String).compareTo(
+          b.record.job['id'] as String,
+        );
+        return jobId != 0
+            ? jobId
+            : _comparePrograms(a.record.program, b.record.program);
+      });
+    return ReportSection(
+      title: 'Date: ${_reportDate.format(date)}',
+      records: [
+        for (final (index, group) in groups.indexed)
+          [
+            '${index + 1}',
+            group.record.jobNumber,
+            group.record.party,
+            group.record.design,
+            for (final shift in _shifts) kg(group.quantities[shift] ?? 0),
+            kg(group.quantities.values.fold(0, (sum, value) => sum + value)),
+          ],
+      ],
+      shiftTotals: [
+        for (final shift in _shifts)
+          ('${shift.label} Shift Production', totals[shift] ?? 0),
+      ],
+      dailyTotal: (
+        'Total Production of the Day',
+        records.fold(0, (sum, record) => sum + record.quantity),
+      ),
+    );
+  }
 
   List<ReportSection> _programSections() {
     final programsByJob = <Object?, List<RowData>>{};

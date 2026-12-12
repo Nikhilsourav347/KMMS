@@ -719,6 +719,7 @@ class _ReportDocument extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text('Completion reason: $reason'),
               ),
+            for (final total in section.shiftTotals) _ReportTotal(total),
             if (section.dailyTotal case final total?) _ReportTotal(total),
           ],
         ),

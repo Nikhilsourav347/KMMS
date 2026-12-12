@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -282,6 +281,78 @@ class _MachineCard extends ConsumerWidget {
     final (:machine, :running, :saving) = card;
     final theme = Theme.of(context);
     final admin = role == StaffRole.admin;
+    if (!admin) {
+      final dark = theme.brightness == Brightness.dark;
+      final (background, foreground, border) = switch ((dark, running)) {
+        (false, false) => (
+          const Color(0xFFF1F5F9),
+          const Color(0xFF64748B),
+          const Color(0xFFCBD5E1),
+        ),
+        (false, true) => (
+          const Color(0xFFDCFCE7),
+          const Color(0xFF15803D),
+          const Color(0xFF86EFAC),
+        ),
+        (true, false) => (
+          const Color(0xFF1E293B),
+          const Color(0xFF94A3B8),
+          const Color(0xFF475569),
+        ),
+        (true, true) => (
+          const Color(0xFF153B28),
+          const Color(0xFF91E6AD),
+          const Color(0xFF2D8050),
+        ),
+      };
+      return Semantics(
+        toggled: running,
+        child: TextButton(
+          key: ValueKey('machine-toggle-$id'),
+          onPressed: saving
+              ? null
+              : () async {
+                  try {
+                    await ref
+                        .read(_dayProvider(date).notifier)
+                        .setRunning(id, !running);
+                  } catch (error) {
+                    if (context.mounted) notify(context, friendlyError(error));
+                  }
+                },
+          style: TextButton.styleFrom(
+            backgroundColor: background,
+            disabledBackgroundColor: background,
+            foregroundColor: foreground,
+            disabledForegroundColor: foreground,
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: border),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                machine['name'] as String,
+                style: theme.textTheme.titleMedium?.copyWith(color: foreground),
+              ),
+              Text(
+                machineDiaLabel(machine),
+                style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                running ? 'Running' : 'Stopped',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final type = (machine['type'] as String?)?.trim();
     final specifications = (machine['specifications'] as String?)?.trim();
     final number = machine['number'] ?? id;
@@ -299,44 +370,7 @@ class _MachineCard extends ConsumerWidget {
           if (admin && specifications != null && specifications.isNotEmpty)
             Text(specifications, style: theme.textTheme.bodySmall),
           const SizedBox(height: 6),
-          if (admin)
-            _StatusIndicator(running: running)
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    running ? 'ON' : 'OFF',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: running ? runningGreen : unconfirmedGrey,
-                    ),
-                  ),
-                ),
-                Semantics(
-                  label: '${machine['name']} running',
-                  child: AbsorbPointer(
-                    absorbing: saving,
-                    child: CupertinoSwitch(
-                      value: running,
-                      activeTrackColor: runningGreen,
-                      inactiveTrackColor: unconfirmedGrey,
-                      onChanged: (value) async {
-                        try {
-                          await ref
-                              .read(_dayProvider(date).notifier)
-                              .setRunning(id, value);
-                        } catch (error) {
-                          if (context.mounted) {
-                            notify(context, friendlyError(error));
-                          }
-                        }
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ),
+          if (admin) _StatusIndicator(running: running),
         ],
       ),
     );

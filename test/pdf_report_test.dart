@@ -112,8 +112,9 @@ void main() {
     ReportRequest request, {
     List<RowData>? lines,
     List<RowData>? orders,
+    List<RowData>? jobs,
   }) => ReportData(request, {
-    'jobs': [_job],
+    'jobs': jobs ?? [_job],
     'programs': orders ?? programs,
     'entries': lines ?? entries,
   });
@@ -252,8 +253,9 @@ void main() {
             'Job No.',
             'Party Name',
             'Design',
-            'Shift',
-            'Production (kg)',
+            if (shift != Shift.night) 'Day Shift (kg)',
+            if (shift != Shift.morning) 'Night Shift (kg)',
+            'Total Production (kg)',
           ]);
           expect(data.sections.map((section) => section.title), [
             'Date: 25/11/2026',
@@ -269,16 +271,56 @@ void main() {
             'Total Production of the Day',
             grams(total),
           ));
-          expect(
-            first.records.map((row) => row[4]),
-            shift == null
-                ? ['Day', 'Day', 'Night', 'Night']
-                : everyElement(shift.label),
-          );
+          expect(first.records, [
+            [
+              '1',
+              'QA-001',
+              _party,
+              _longDesign,
+              if (shift != Shift.night) '5',
+              if (shift != Shift.morning) '12.125',
+              shift == Shift.morning
+                  ? '5'
+                  : shift == Shift.night
+                  ? '12.125'
+                  : '17.125',
+            ],
+            [
+              '2',
+              'QA-001',
+              _party,
+              'Loop knit',
+              if (shift != Shift.night) '52.5',
+              if (shift != Shift.morning) '0',
+              shift == Shift.night ? '0' : '52.5',
+            ],
+          ]);
+          expect(first.shiftTotals, [
+            if (shift != Shift.night) ('Day Shift Production', grams('57.5')),
+            if (shift != Shift.morning)
+              ('Night Shift Production', grams('12.125')),
+          ]);
+          expect(data.numericFrom, 4);
+          expect(data.columnWeights, hasLength(data.columns.length));
           final otherDay = range && shift != Shift.morning ? grams(5) : 0;
           if (range) {
             expect(data.sections[1].records, isEmpty);
             expect(data.sections[1].dailyTotal!.$2, 0);
+            expect(
+              data.sections[1].shiftTotals.map((total) => total.$2),
+              everyElement(0),
+            );
+            if (shift != Shift.morning) {
+              expect(data.sections[2].records.single, [
+                '1',
+                'QA-001',
+                _party,
+                'Lycra rib',
+                if (shift == null) '0',
+                '5',
+                '5',
+              ]);
+            }
           }
           expect(data.grandTotal, (
             range ? 'TOTAL PRODUCTION OF DATE RANGE' : 'TOTAL PRODUCTION',
@@ -295,6 +337,91 @@ void main() {
         },
       );
     }
+  }
+
+  test(
+    'daily aggregation keeps dates, job identities and matching program designs separate',
+    () async {
+      final next = DateTime(2026, 11, 26);
+      final data = report(
+        ReportRequest(
+          kind: ReportKind.shift,
+          start: start,
+          end: next,
+          isRange: true,
+        ),
+        jobs: [
+          _job,
+          {..._job, 'id': 'job-2', 'party': 'Another party'},
+        ],
+        orders: [
+          _program('same-1', 1, '26', 'Matching design'),
+          _program('same-2', 2, '26', 'Matching design'),
+          {
+            ..._program('same-3', 1, '26', 'Matching design'),
+            'job_id': 'job-2',
+          },
+        ],
+        lines: [
+          _entry('same-1', _date, Shift.morning, '0.125'),
+          _entry('same-1', _date, Shift.morning, '0.375'),
+          _entry('same-1', _date, Shift.night, '0.7'),
+          _entry('same-2', _date, Shift.night, 2),
+          _entry('same-3', _date, Shift.morning, 3),
+          _entry('same-1', '2026-11-26', Shift.morning, 4),
+          _entry('same-1', '2026-11-26', Shift.night, 5),
+          _entry('same-1', '2026-11-24', Shift.morning, 100),
+          _entry('same-1', '2026-11-27', Shift.night, 100),
+        ],
+      );
+      expect(data.sections.first.records, [
+        ['1', 'QA-001', _party, 'Matching design', '0.5', '0.7', '1.2'],
+        ['2', 'QA-001', _party, 'Matching design', '0', '2', '2'],
+        ['3', 'QA-001', 'Another party', 'Matching design', '3', '0', '3'],
+      ]);
+      expect(data.sections.last.records, [
+        ['1', 'QA-001', _party, 'Matching design', '4', '5', '9'],
+      ]);
+      expect(data.recordCount, 4);
+      expect(data.sections.first.shiftTotals, [
+        ('Day Shift Production', grams('3.5')),
+        ('Night Shift Production', grams('2.7')),
+      ]);
+      expect(data.sections.first.dailyTotal!.$2, grams('6.2'));
+      expect(data.sections.last.dailyTotal!.$2, grams(9));
+      expect(data.period, grams('15.2'));
+      for (final section in data.sections) {
+        expect(
+          section.records.fold<int>(0, (sum, row) => sum + grams(row.last)),
+          section.dailyTotal!.$2,
+        );
+        for (final row in section.records) {
+          expect(grams(row[4]) + grams(row[5]), grams(row[6]));
+        }
+      }
+      await _checkPdf(data, 'daily-program-identities');
+    },
+  );
+
+  for (final shift in Shift.values) {
+    test(
+      'selected ${shift.label} excludes other shifts from rows and totals',
+      () {
+        final data = report(
+          ReportRequest(
+            kind: ReportKind.shift,
+            start: start,
+            end: start,
+            shift: shift,
+          ),
+        );
+        expect(data.period, grams(shift == Shift.morning ? '57.5' : '12.125'));
+        expect(data.sections.single.records, everyElement(hasLength(6)));
+        for (final row in data.sections.single.records) {
+          expect(row[4], row[5]);
+        }
+      },
+    );
   }
 
   test(

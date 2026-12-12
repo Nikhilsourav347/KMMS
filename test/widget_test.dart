@@ -1425,7 +1425,7 @@ void main() {
   );
 
   testWidgets(
-    'date and shift report groups by date and keeps separate shift records',
+    'date and shift report groups by date with side by side shift columns',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1180, 1600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1453,7 +1453,11 @@ void main() {
         null,
         null,
       ));
-      expect(find.text('5 kg'), findsNWidgets(2));
+      expect(find.text('5 kg'), findsNWidgets(3));
+      expect(find.text('Day Shift (kg)'), findsOneWidget);
+      expect(find.text('Night Shift (kg)'), findsNothing);
+      expect(find.text('Total Production (kg)'), findsOneWidget);
+      expect(find.text('Day Shift Production'), findsOneWidget);
       expect(
         find.text('Date: ${DateFormat('dd/MM/yyyy').format(today)}'),
         findsOneWidget,
@@ -1489,7 +1493,9 @@ void main() {
         null,
         null,
       ));
-      expect(find.text('20 kg'), findsNWidgets(2));
+      expect(find.text('20 kg'), findsNWidgets(3));
+      expect(find.text('Night Shift (kg)'), findsOneWidget);
+      expect(find.text('Day Shift (kg)'), findsNothing);
       await tapReportLabel(tester, 'Both');
       expect(find.text('Generate PDF'), findsNothing);
       await tapReportLabel(tester, 'Generate Report');
@@ -1502,6 +1508,14 @@ void main() {
         null,
       ));
       expect(find.text('25 kg'), findsNWidgets(2));
+      expect(find.text('Day Shift (kg)'), findsOneWidget);
+      expect(find.text('Night Shift (kg)'), findsOneWidget);
+      expect(find.text('Export fixture design'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('20'), findsOneWidget);
+      expect(find.text('25'), findsOneWidget);
+      expect(find.text('Day Shift Production'), findsNWidgets(2));
+      expect(find.text('Night Shift Production'), findsNWidgets(2));
       expect(find.text('TOTAL PRODUCTION OF DATE RANGE'), findsOneWidget);
       expect(find.text('Total Production of the Day'), findsNWidgets(2));
       expect(find.text('No Production'), findsOneWidget);

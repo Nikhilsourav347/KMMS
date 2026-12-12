@@ -186,6 +186,7 @@ List<pw.Widget> _sections(ReportData report) => [
           style: const pw.TextStyle(fontSize: 9, color: _ink),
         ),
       ),
+    for (final total in section.shiftTotals) _total(total),
     if (section.dailyTotal case final total?) _total(total),
   ],
   pw.SizedBox(height: 10),

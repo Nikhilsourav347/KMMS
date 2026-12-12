@@ -76,6 +76,11 @@ class _MachineData implements MillData {
     final revision = (row['status_revision'] as int? ?? 0) + 1;
     row['running'] = running;
     row['status_revision'] = revision;
+    statusEvents.add((
+      id: id,
+      date: isoDate(date),
+      status: (running: running, revision: revision),
+    ));
     return (running: running, revision: revision);
   }
 
@@ -174,8 +179,9 @@ class _BookingData extends _MachineData implements StaffOperations {
 Future<void> _show(
   WidgetTester tester,
   MillData repository,
-  Widget screen,
-) async {
+  Widget screen, {
+  ThemeData? theme,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(390, 844);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -183,7 +189,10 @@ Future<void> _show(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [millDataProvider.overrideWithValue(repository)],
-      child: MaterialApp(home: Scaffold(body: screen)),
+      child: MaterialApp(
+        theme: theme,
+        home: Scaffold(body: screen),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -297,7 +306,7 @@ void main() {
       );
     });
   }
-  testWidgets('running switches sit in two columns and show the assigned DIA', (
+  testWidgets('running cards sit in two columns and toggle from anywhere', (
     tester,
   ) async {
     final repository = _MachineData(StaffRole.manager);
@@ -317,19 +326,78 @@ void main() {
       findsOneWidget,
     );
 
-    final toggle = find.descendant(
-      of: one,
-      matching: find.byType(CupertinoSwitch),
+    final toggle = find.byKey(const ValueKey('machine-toggle-1'));
+    expect(find.byType(CupertinoSwitch), findsNothing);
+    expect(find.byType(Switch), findsNothing);
+    // The name, DIA and blank card area are all part of the same action.
+    await tester.tap(
+      find.descendant(of: one, matching: find.text('Machine 1')),
     );
-    await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
-    expect(find.text('ON'), findsOneWidget);
-    await tester.tap(toggle);
+    expect(
+      find.descendant(of: one, matching: find.text('Running')),
+      findsOneWidget,
+    );
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.descendant(of: one, matching: find.text('DIA 26')));
     await tester.pumpAndSettle();
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    expect(
+      find.descendant(of: one, matching: find.text('Stopped')),
+      findsOneWidget,
+    );
+    await tester.tapAt(tester.getBottomRight(toggle) - const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: one, matching: find.text('Running')),
+      findsOneWidget,
+    );
+    expect(repository.writes, 3);
     expect(tester.takeException(), isNull);
   });
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      'manager cards preserve status colors in ${dark ? 'dark' : 'light'} mode',
+      (tester) async {
+        final repository = _MachineData(StaffRole.manager, machines: 1);
+        addTearDown(repository.statusEvents.close);
+        await _show(
+          tester,
+          repository,
+          const MachineScreen(role: StaffRole.manager),
+          theme: ThemeData(
+            brightness: dark ? Brightness.dark : Brightness.light,
+          ),
+        );
+        final toggle = find.byKey(const ValueKey('machine-toggle-1'));
+        void colors(Color background, Color foreground, Color border) {
+          final style = tester.widget<TextButton>(toggle).style!;
+          for (final states in [
+            <WidgetState>{},
+            {WidgetState.disabled},
+          ]) {
+            expect(style.backgroundColor!.resolve(states), background);
+            expect(style.foregroundColor!.resolve(states), foreground);
+            final shape = style.shape!.resolve(states)!;
+            expect(shape.side.color, border);
+          }
+        }
+
+        colors(
+          Color(dark ? 0xFF1E293B : 0xFFF1F5F9),
+          Color(dark ? 0xFF94A3B8 : 0xFF64748B),
+          Color(dark ? 0xFF475569 : 0xFFCBD5E1),
+        );
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        colors(
+          Color(dark ? 0xFF153B28 : 0xFFDCFCE7),
+          Color(dark ? 0xFF91E6AD : 0xFF15803D),
+          Color(dark ? 0xFF2D8050 : 0xFF86EFAC),
+        );
+      },
+    );
+  }
 
   testWidgets(
     'manager ignores rapid taps and old snapshots, and rolls back errors',
@@ -341,18 +409,23 @@ void main() {
         repository,
         const MachineScreen(role: StaffRole.manager),
       );
-      final switchFinder = find.byType(CupertinoSwitch);
-      bool running() => tester.widget<CupertinoSwitch>(switchFinder).value;
+      final toggle = find.byKey(const ValueKey('machine-toggle-1'));
+      bool running() => find
+          .descendant(of: toggle, matching: find.text('Running'))
+          .evaluate()
+          .isNotEmpty;
 
       final stale = repository.nextRead = Completer<List<RowData>>();
       repository.statusEvents.add(null);
       await tester.pump();
       final write = repository.nextWrite = Completer<void>();
-      await tester.tap(switchFinder);
+      final press = tester.widget<TextButton>(toggle).onPressed!;
+      await tester.tap(toggle);
+      press();
       await tester.pump();
       expect(running(), isTrue);
       expect(find.text('Running Machines · 1'), findsOneWidget);
-      tester.widget<CupertinoSwitch>(switchFinder).onChanged!(false);
+      expect(tester.widget<TextButton>(toggle).onPressed, isNull);
       expect(repository.writes, 1);
       write.complete();
       await tester.pump();
@@ -372,7 +445,7 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       final failed = repository.nextWrite = Completer<void>();
-      await tester.tap(switchFinder);
+      await tester.tap(toggle);
       await tester.pump();
       expect(running(), isFalse);
       failed.completeError(const MillError('Could not update fixture.'));
@@ -427,6 +500,45 @@ void main() {
     expect(repository.writes, 0);
   });
 
+  testWidgets('manager card saves synchronize with an independent admin view', (
+    tester,
+  ) async {
+    final repository = _MachineData(StaffRole.manager, machines: 1);
+    addTearDown(repository.statusEvents.close);
+    await _show(
+      tester,
+      repository,
+      Column(
+        children: [
+          for (final role in StaffRole.values)
+            Expanded(
+              child: ProviderScope(
+                overrides: [millDataProvider.overrideWithValue(repository)],
+                child: MachineScreen(key: ValueKey(role), role: role),
+              ),
+            ),
+        ],
+      ),
+    );
+    final toggle = find.byKey(const ValueKey('machine-toggle-1'));
+    final admin = find.byKey(const ValueKey(StaffRole.admin));
+    Finder adminStatus(String text) =>
+        find.descendant(of: admin, matching: find.text(text));
+    expect(adminStatus('Stopped'), findsOneWidget);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(adminStatus('Running'), findsOneWidget);
+    expect(repository.writes, 1);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(adminStatus('Stopped'), findsOneWidget);
+    expect(repository.writes, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('manager applies the reset and ignores a stale ON event', (
     tester,
   ) async {
@@ -440,8 +552,12 @@ void main() {
       repository,
       const MachineScreen(role: StaffRole.manager),
     );
-    final toggle = find.byType(CupertinoSwitch);
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+    final toggle = find.byKey(const ValueKey('machine-toggle-1'));
+    bool running() => find
+        .descendant(of: toggle, matching: find.text('Running'))
+        .evaluate()
+        .isNotEmpty;
+    expect(running(), isTrue);
 
     machine['running'] = false;
     machine['status_revision'] = 2;
@@ -451,7 +567,7 @@ void main() {
       status: (running: false, revision: 2),
     ));
     await tester.pumpAndSettle();
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    expect(running(), isFalse);
     expect(find.text('Running Machines · 0'), findsOneWidget);
     expect(find.text('Stopped Machines · 1'), findsOneWidget);
 
@@ -461,12 +577,12 @@ void main() {
       status: (running: true, revision: 1),
     ));
     await tester.pumpAndSettle();
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    expect(running(), isFalse);
     expect(repository.writes, 0);
 
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+    expect(running(), isTrue);
     expect(repository.writes, 1);
   });
 
