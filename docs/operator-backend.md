@@ -1,6 +1,6 @@
 # Operator production backend
 
-This change is prepared for isolated testing on the `operator-final-improvements` development branch. Hosted database and website deployment require the secondary preview environment.
+The Operator workflow is released through `main` and the existing KMMS GitHub Pages website. The `operator-final-improvements` branch retains the feature implementation. Production uses incremental migrations 018–021 and the updated `ukm-create-account` function.
 
 Apply `202612120018_operator_role.sql` first and let that migration commit, then apply migrations 019, 020 and 021 in order. PostgreSQL cannot use a newly added enum value within the transaction that introduced it. Migration 020 adds approval correction history and migration 021 adds the temporary-password gate, login throttling and Operator self-service details. Deploy the updated existing `ukm-create-account` Edge Function after these migrations. Keep its service credentials in Supabase only.
 

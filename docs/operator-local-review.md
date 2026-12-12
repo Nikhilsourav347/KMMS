@@ -28,4 +28,4 @@ flutter run -d web-server --web-port 8080 --web-hostname 127.0.0.1 -t tool/opera
 
 This entry point uses isolated review fixtures. Browser records keep salted password verifiers. Hosted credentials use Supabase Auth.
 
-The integration and incremental migrations are prepared for isolated testing; see [Operator backend](operator-backend.md). Hosted migrations, Edge Function deployment, Auth/Storage/Realtime verification, and Android/iOS device checks require the preview environment. Source changes are kept on the `operator-final-improvements` development branch. The secondary hosting target and isolated Supabase project must be configured before deployment.
+The live KMMS website uses the production entry point on `main`; see [Operator backend](operator-backend.md). This local review entry point continues to use disposable browser records for demonstrations. Android/iOS device checks remain separate from the web release.

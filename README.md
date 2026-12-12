@@ -4,8 +4,9 @@ KMMS tracks machine status, bookings, knitting jobs and shift production for Uni
 
 ## Staff workflows
 
-- **Admin** manages staff accounts and the machine registry, views running status and job history, manages calendar bookings, and generates reports.
-- **Manager** updates running status, manages calendar bookings, enters jobs and production, and generates reports. The shift date for Night production is the date the shift starts.
+- **Admin** manages staff accounts and the machine registry, views running status and job history, manages calendar bookings, generates reports, and monitors Operator Details.
+- **Manager** updates running status, manages calendar bookings, enters jobs and production, generates reports, and manages operator accounts, assignments and production approvals. The shift date for Night production is the date the shift starts.
+- **Operator** records rolls for assigned machines through Production Entry and submits them for Manager approval. Temporary accounts must change their initial password before accessing production.
 - Both roles have an inbox. Supabase routes events by role and tracks which notifications each user has read.
 
 - **Job-wise** starts with All Dates or Specific Date. Choose all jobs or one job and all DIAs or one DIA. Ongoing, completed and archived jobs are available. The preview and PDF group programs by DIA, and the job PDF can show separate Day and Night columns.
@@ -21,7 +22,7 @@ The Flutter/Dart client uses Riverpod to load operational data and refresh scree
 - `lib/features/` contains the feature screens. In `reports/`, `report_model.dart` builds shared row calculations and preview sections, while `pdf_report_layout.dart` and `pdf_report.dart` arrange and render the PDF.
 - `supabase/` contains incremental migrations, SQL tests, the recovery template and `functions/ukm-create-account/`. `test/` contains Flutter workflow, navigation, auth and report tests.
 
-On sign-in and session restore, `ukm_profile` checks the user's active staff profile. Choosing the wrong role at login signs the user out. PostgreSQL row-level security and role checks in write functions enforce access at the database. `ukm-create-account` checks the caller's active Admin role before using server-side credentials to provision an account.
+On sign-in and session restore, `ukm_profile` checks the user's active staff profile. Choosing the wrong role at login signs the user out. PostgreSQL row-level security and role checks in write functions enforce access at the database. `ukm-create-account` verifies active staff permissions before provisioning accounts. Admin provisions staff, and Manager provisions operators. Approved roll production and its audited corrections update the existing official production entries and reports.
 
 The app listens on a single Supabase Realtime channel for operational and inbox changes. Events refresh the affected Riverpod providers. Machine status updates carry a revision so the app can ignore stale events, and a reconnect reloads the current state.
 
