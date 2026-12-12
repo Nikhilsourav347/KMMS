@@ -3,362 +3,329 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ukm/core/domain.dart';
 import 'package:ukm/features/reports/pdf_report.dart';
-import 'package:ukm/features/reports/pdf_report_layout.dart';
 import 'package:ukm/features/reports/report_model.dart';
 
+const _date = '2026-11-25';
 const _party = 'Sundaram Textiles & Industrial Knitting Partners';
 const _longDesign =
     'Long repeat single jersey with a reinforced diagonal weave and a contrasting edge stitch';
-const _jobs = <RowData>[
-  {
-    'id': 'job-1',
-    'job_number': 'QA-001',
-    'job_date': '2026-10-18',
-    'party': _party,
-    'yarn': '60s dyed cotton and recycled polyester blend',
-    'completed': true,
-  },
-  {
-    'id': 'job-2',
-    'job_number': 'QA-002',
-    'job_date': '2026-10-23',
-    'party': _party,
-    'yarn': 'Combed cotton',
-    'completed': false,
-  },
-];
+const _job = {'id': 'job-1', 'job_number': 'QA-001', 'party': _party};
 
 RowData _program(
   String id,
-  String job,
   int position,
   String dia,
   String design, {
-  Object produced = '15.375',
+  Object produced = 50,
+  Object balance = 0,
+  bool completed = false,
+  String? reason,
+  Object loss = 0,
+  Object excess = 0,
 }) => {
   'id': id,
-  'job_id': job,
+  'job_id': 'job-1',
   'position': position,
   'dia': dia,
   'specification': design,
-  'ordered_kg': '50.000',
-  'produced_kg': produced,
   'loop_length': '2.80',
+  'ordered_kg': 50,
+  'produced_kg': produced,
+  'balance_kg': balance,
+  'completed': completed,
+  'completion_reason': reason,
+  'loss_kg': loss,
+  'excess_kg': excess,
 };
 
-RowData _day(String program, String date, {Object cumulative = '15.375'}) => {
+RowData _entry(
+  String program,
+  String date,
+  Shift shift,
+  Object quantity, {
+  Object cumulative = 0,
+  Object balance = 0,
+}) => {
   'program_id': program,
   'production_date': date,
-  'morning_kg': '2.125',
-  'night_kg': '3.250',
+  'shift': shift.name,
+  'quantity_kg': quantity,
   'cumulative_kg': cumulative,
+  'balance_kg': balance,
 };
 
-const _registry = [
-  {'dia': '28', 'type': 'Single Rib'},
-  {'dia': '30', 'type': 'Single Jersey'},
-  {'dia': '28A RIB'},
-];
+Future<void> _checkPdf(ReportData data, String name) async {
+  final bytes = await buildReportPdf(data);
+  expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+  expect(bytes.length, greaterThan(10000));
+  final directory = Platform.environment['UKM_PDF_QA_DIR'];
+  if (directory != null) {
+    await Directory(directory).create(recursive: true);
+    await File('$directory/$name.pdf').writeAsBytes(bytes);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final date = DateTime(2026, 11, 25);
+  final start = DateTime(2026, 11, 25);
   final end = DateTime(2026, 11, 27);
+  final programs = [
+    _program(
+      'p1',
+      1,
+      '26',
+      _longDesign,
+      produced: '47.125',
+      completed: true,
+      loss: '2.875',
+      reason: 'Yarn losses',
+    ),
+    _program(
+      'p2',
+      2,
+      '26',
+      'Loop knit',
+      produced: '52.5',
+      completed: true,
+      excess: '2.5',
+      reason: 'Extra final roll',
+    ),
+    _program('p3', 3, '28A RIB', 'Lycra rib', produced: 5, balance: 45),
+  ];
+  final entries = [
+    _entry('p3', '2026-11-27', Shift.night, 5, cumulative: 5, balance: 45),
+    _entry(
+      'p1',
+      _date,
+      Shift.night,
+      '12.125',
+      cumulative: '47.125',
+      balance: '2.875',
+    ),
+    _entry('p2', _date, Shift.morning, '52.5', cumulative: '52.5', balance: 0),
+    _entry('p1', '2026-11-24', Shift.night, 30, cumulative: 30, balance: 20),
+    _entry('p1', _date, Shift.morning, 5, cumulative: 35, balance: 15),
+    _entry('p2', _date, Shift.night, 0, cumulative: '52.5', balance: 0),
+  ];
 
   ReportData report(
-    ReportRequest request,
-    List<RowData> programs,
-    List<RowData> days,
-  ) => ReportData(
-    request,
-    {'jobs': _jobs, 'programs': programs, 'days': days},
-    generated: DateTime.utc(2026, 11, 28, 6),
-    machines: _registry,
+    ReportRequest request, {
+    List<RowData>? lines,
+    List<RowData>? orders,
+  }) => ReportData(request, {
+    'jobs': [_job],
+    'programs': orders ?? programs,
+    'entries': lines ?? entries,
+  });
+
+  test(
+    'job history separates matching DIAs by program and reports the saved variances',
+    () async {
+      final data = report(
+        const ReportRequest(kind: ReportKind.job, partyName: _party),
+      );
+      expect(data.columns, [
+        'S.No',
+        'Date',
+        'Shift',
+        'Production (kg)',
+        'Cumulative (kg)',
+        'Balance (kg)',
+      ]);
+      expect(data.sections.map((section) => section.title), [
+        'DIA 26 · Program 1',
+        'DIA 26 · Program 2',
+        'DIA 28A RIB · Program 3',
+      ]);
+      final first = data.sections.first;
+      expect(first.info, [
+        ('Job Number', 'QA-001'),
+        ('Party Name', _party),
+        ('DIA', '26'),
+        ('Design', _longDesign),
+        ('Loop Length', '2.80'),
+        ('Ordered Quantity', '50 kg'),
+      ]);
+      expect(first.records, [
+        ['1', '24/11/2026', 'Night', '30', '30', '20'],
+        ['2', '25/11/2026', 'Day', '5', '35', '15'],
+        ['3', '25/11/2026', 'Night', '12.125', '47.125', '2.875'],
+      ]);
+      expect(
+        first.summary,
+        containsAll([
+          ('Accepted Production Shortage', '2.875 kg'),
+          ('Pending Quantity', '0 kg'),
+          ('Completion Status', 'Completed'),
+        ]),
+      );
+      expect(first.reason, 'Yarn losses');
+      expect(
+        data.sections[1].summary,
+        contains(('Excess Production', '2.5 kg')),
+      );
+      expect(data.sections[1].records.last[3], '0');
+      expect(
+        data.sections[2].summary.map((field) => field.$1),
+        isNot(contains('Excess Production')),
+      );
+      expect(data.grandTotal, ('TOTAL PRODUCTION', grams('104.625')));
+      expect(
+        reportFormat(data.request).width,
+        lessThan(reportFormat(data.request).height),
+      );
+      await _checkPdf(data, 'job-all-dates');
+    },
   );
 
-  final programs = [
-    _program('pr-1', 'job-1', 1, '28', _longDesign),
-    _program('pr-2', 'job-1', 2, '28', 'Loop knit', produced: 50),
-    _program('pr-3', 'job-1', 3, '30', 'Single Rib Design'),
-    _program('pr-4', 'job-2', 1, '28', 'Airtex'),
-    _program('pr-5', 'job-2', 2, '28A RIB', 'Derby rib'),
-  ];
-  final days = [
-    _day('pr-1', '2026-11-25'),
-    _day('pr-2', '2026-11-25', cumulative: 50),
-    _day('pr-3', '2026-11-27'),
-    _day('pr-4', '2026-11-25'),
-    _day('pr-5', '2026-11-27'),
-  ];
+  test(
+    'specific date keeps historical cumulative amounts and ignores later completion',
+    () async {
+      final data = report(
+        ReportRequest(
+          kind: ReportKind.job,
+          start: start,
+          end: start,
+          jobNumber: 'QA-001',
+          dia: '26',
+        ),
+        orders: [
+          _program(
+            'p1',
+            1,
+            '26',
+            _longDesign,
+            produced: '47.125',
+            balance: '2.875',
+          ),
+        ],
+        lines: entries
+            .where(
+              (entry) =>
+                  entry['program_id'] == 'p1' &&
+                  entry['production_date'] == _date,
+            )
+            .toList(),
+      );
+      final section = data.sections.single;
+      expect(section.records.map((row) => row[1]), everyElement('25/11/2026'));
+      expect(
+        section.summary,
+        containsAll([
+          ('Total Production for Selected Period', '17.125 kg'),
+          ('Cumulative Production', '47.125 kg'),
+          ('Pending Quantity', '2.875 kg'),
+          ('Completion Status', 'Pending'),
+        ]),
+      );
+      expect(section.reason, isNull);
+      expect(data.period, grams('17.125'));
+      expect(data.request.filters.first, 'Production date · 25/11/2026');
+      await _checkPdf(data, 'job-specific-date');
+    },
+  );
 
-  Future<void> checkPdf(ReportData data, String name) async {
-    final bytes = await buildReportPdf(data);
-    expect(String.fromCharCodes(bytes.take(4)), '%PDF');
-    expect(bytes.length, greaterThan(10000));
-    final directory = Platform.environment['UKM_PDF_QA_DIR'];
-    if (directory != null) {
-      await Directory(directory).create(recursive: true);
-      await File('$directory/$name.pdf').writeAsBytes(bytes);
+  for (final shift in [null, ...Shift.values]) {
+    for (final range in [false, true]) {
+      test(
+        'date report ${range ? 'range' : 'single'} · ${shift?.label ?? 'Both'}',
+        () async {
+          final data = report(
+            ReportRequest(
+              kind: ReportKind.shift,
+              start: start,
+              end: range ? end : start,
+              isRange: range,
+              shift: shift,
+            ),
+            lines: entries
+                .where(
+                  (entry) =>
+                      (shift == null || entry['shift'] == shift.name) &&
+                      (entry['production_date'] == _date ||
+                          (range && entry['production_date'] == '2026-11-27')),
+                )
+                .toList(),
+          );
+          expect(data.columns, [
+            'S.No',
+            'Job No.',
+            'Party Name',
+            'Design',
+            'Shift',
+            'Production (kg)',
+          ]);
+          expect(data.sections.map((section) => section.title), [
+            'Date: 25/11/2026',
+            if (range) ...['Date: 26/11/2026', 'Date: 27/11/2026'],
+          ]);
+          final first = data.sections.first;
+          final total = shift == Shift.morning
+              ? '57.5'
+              : shift == Shift.night
+              ? '12.125'
+              : '69.625';
+          expect(first.dailyTotal, (
+            'Total Production of the Day',
+            grams(total),
+          ));
+          expect(
+            first.records.map((row) => row[4]),
+            shift == null
+                ? ['Day', 'Day', 'Night', 'Night']
+                : everyElement(shift.label),
+          );
+          final otherDay = range && shift != Shift.morning ? grams(5) : 0;
+          if (range) {
+            expect(data.sections[1].records, isEmpty);
+            expect(data.sections[1].dailyTotal!.$2, 0);
+          }
+          expect(data.grandTotal, (
+            range ? 'TOTAL PRODUCTION OF DATE RANGE' : 'TOTAL PRODUCTION',
+            grams(total) + otherDay,
+          ));
+          expect(
+            reportFormat(data.request).width,
+            greaterThan(reportFormat(data.request).height),
+          );
+          await _checkPdf(
+            data,
+            'daily-${range ? 'range' : 'single'}-${shift?.name ?? 'both'}',
+          );
+        },
+      );
     }
   }
 
   test(
-    'job history keeps separate programs and historical balances for a selected DIA',
+    'no production still generates a dated report and a zero total',
     () async {
       final data = report(
-        const ReportRequest(
-          kind: ReportKind.job,
-          partyId: 'party',
-          partyName: _party,
-          jobId: 'job-1',
-          jobNumber: 'QA-001',
-          dia: '28',
-        ),
-        programs.take(2).toList(),
-        days.take(2).toList(),
+        ReportRequest(kind: ReportKind.shift, start: start, end: start),
+        lines: [],
       );
-      final layout = PdfReportLayout(data);
-      expect(layout.columns, [
-        'Date',
-        'Design',
-        'Production Quantity (kg)',
-        'Cumulative Production (kg)',
-        'Remaining Balance (kg)',
-      ]);
-      final section = layout.sections.single;
-      final records = section.tables.single.records;
-      expect(section.tables.single.title, 'DIA 28');
-      expect(records[0][1], contains('Program 1'));
-      expect(records[1][1], contains('Program 2'));
-      expect(records.map((row) => row.skip(2).toList()), [
-        ['5.375', '15.375', '34.625'],
-        ['5.375', '50', '0'],
-      ]);
-      expect(section.tables.single.total.$2, 10750);
-      expect(section.total, ('Job QA-001 Production Total', 10750));
-      expect(section.details, contains(('DIA', '28')));
-      expect(data.request.filterLines(), contains('Party · $_party'));
-      expect(data.request.jobDateLabel, 'Production Date · All Dates');
-      expect(data.request.filename, contains('QA-001_DIA_28'));
-      expect(data.period, 10750);
-      expect(
-        data.jobs.single.details(screen: true),
-        contains(('Current Job Status', 'Completed')),
-      );
-      expect(layout.landscape, isFalse);
-      await checkPdf(data, 'job');
+      expect(data.canExport, isTrue);
+      expect(data.sections.single.records, isEmpty);
+      expect(data.grandTotal, ('TOTAL PRODUCTION', 0));
+      await _checkPdf(data, 'daily-empty');
     },
   );
 
-  test(
-    'a selected job date prints only its production and the balance at cutoff',
-    () async {
-      final data = report(
-        ReportRequest(
-          kind: ReportKind.job,
-          start: date,
-          end: date,
-          partyId: 'party',
-          partyName: _party,
-          jobId: 'job-1',
-          jobNumber: 'QA-001',
-        ),
-        programs.take(1).toList(),
-        days.take(1).toList(),
-      );
-      expect(data.request.jobDateLabel, 'Production Date · 25 Nov 2026');
-      expect(data.request.filterLines().first, data.request.jobDateLabel);
-      final layout = PdfReportLayout(data);
-      final table = layout.sections.single.tables.single;
-      expect(table.records.single.first, '25 Nov 2026');
-      expect(table.records.single.skip(2), ['5.375', '15.375', '34.625']);
-      expect(
-        layout.sections.single.details,
-        contains(('Remaining Balance', '34.625 kg')),
-      );
-      expect(data.period, 5375);
-      await checkPdf(data, 'job-specific-date');
-    },
-  );
-
-  test(
-    'all jobs for a party export complete history with multipage DIA tables',
-    () async {
-      final manyDays = [
-        for (var i = 38; i >= 0; i--)
-          _day(
-            'pr-1',
-            isoDate(DateTime(2026, 10, 19 + i)),
-            cumulative: '65.375',
-          ),
-        ...days.skip(1),
-      ];
-      final data = report(
-        const ReportRequest(
-          kind: ReportKind.job,
-          partyId: 'party',
-          partyName: _party,
-        ),
-        programs,
-        manyDays,
-      );
-      final layout = PdfReportLayout(data);
-      expect(layout.recordCount, 43);
-      expect(layout.sections.map((section) => section.title), [
-        'Job QA-001',
-        'Job QA-002',
-      ]);
-      expect(layout.sections.first.tables.map((table) => table.title), [
-        'DIA 30 - Single Rib Design',
-        'DIA 28',
-      ]);
-      final history = layout.sections.first.tables.last.records;
-      expect(history.first.first, '19 Oct 2026');
-      expect(history.last.first, '26 Nov 2026');
-      expect(layout.sections.first.total!.$2, 41 * 5375);
-      expect(layout.sections.last.total!.$2, 2 * 5375);
-      await checkPdf(data, 'job-party-multipage');
-    },
-  );
-
-  for (final shift in [Shift.morning, Shift.night, null]) {
-    test(
-      'shift ${shift?.label ?? 'Both'} uses DIA tables and correct daily and shift totals',
-      () async {
-        final scoped = [
-          for (final row in days)
-            {
-              ...row,
-              if (shift == Shift.morning)
-                'cumulative_kg': grams(row['cumulative_kg']) / 1000 - 3.25,
-            },
-        ];
-        for (final isRange in [false, true]) {
-          final data = report(
-            ReportRequest(
-              kind: ReportKind.shift,
-              start: date,
-              end: isRange ? end : date,
-              shift: shift,
-              isRange: isRange,
-            ),
-            programs,
-            isRange
-                ? scoped
-                : scoped
-                      .where((row) => row['production_date'] == isoDate(date))
-                      .toList(),
-          );
-          final layout = PdfReportLayout(data);
-          expect(layout.columns, [
-            if (isRange) 'Date',
-            'Job Number',
-            'Party Name',
-            'Design',
-            if (shift != Shift.night) 'Day Shift Production (kg)',
-            if (shift != Shift.morning) 'Night Shift Production (kg)',
-            if (shift == null) 'Total Production (kg)',
-            if (isRange) 'Daily Total (kg)',
-          ]);
-          expect(layout.numericFrom, isRange ? 4 : 3);
-          final output = shift == Shift.morning
-              ? 2125
-              : shift == Shift.night
-              ? 3250
-              : 5375;
-          final rows = isRange ? 5 : 3;
-          expect(data.period, rows * output);
-          expect(layout.shiftTotals, [
-            if (shift != Shift.night)
-              ('Total Day Shift Production', rows * 2125),
-            if (shift != Shift.morning)
-              ('Total Night Shift Production', rows * 3250),
-          ]);
-          final sections = layout.sections.single;
-          expect(sections.title, isNull);
-          expect(sections.details, isEmpty);
-          expect(sections.tables.map((table) => table.title), [
-            if (isRange) 'DIA 30',
-            'DIA 28',
-            if (isRange) 'DIA 28A RIB',
-          ]);
-          if (isRange) {
-            final table = layout.sections.single.tables[1];
-            expect(table.records.map((row) => row.last), [
-              kg(3 * output),
-              '',
-              '',
-              '0',
-              '0',
-            ]);
-            expect(table.records[3].first, '26 Nov 2026');
-            expect(
-              table.records[3].skip(layout.numericFrom),
-              everyElement('0'),
-            );
-            expect(table.records[1][1], 'QA-001');
-            expect(table.records[2][1], 'QA-002');
-            expect(table.records[0][3], isNot(contains('ordered')));
-          } else {
-            expect(sections.tables.single.records.map((row) => row.first), [
-              'QA-001',
-              'QA-001',
-              'QA-002',
-            ]);
-            expect(sections.tables.single.records[1][2], contains('Program 2'));
-            expect(sections.tables.single.records.first.last, kg(output));
-          }
-          expect(
-            data.columns,
-            containsAll([
-              'Cumulative Production (kg)',
-              'Remaining Balance (kg)',
-            ]),
-          );
-          expect(
-            data.production.first.balance,
-            shift == Shift.morning ? 37875 : 34625,
-          );
-          expect(
-            layout.sections.expand((s) => s.tables).expand((t) => t.records),
-            everyElement(hasLength(layout.columns.length)),
-          );
-          final sample = shift?.name ?? 'both';
-          final mode = isRange ? 'range' : 'single';
-          await checkPdf(data, 'shift-$sample-$mode');
-        }
-      },
+  test('long daily tables generate a multi-page PDF', () async {
+    final many = [
+      for (var index = 0; index < 85; index++)
+        _program('many-$index', index + 1, '26', _longDesign),
+    ];
+    final data = report(
+      ReportRequest(kind: ReportKind.shift, start: start, end: start),
+      orders: many,
+      lines: [
+        for (final order in many)
+          _entry(order['id'] as String, _date, Shift.morning, '1.125'),
+      ],
     );
-  }
-
-  test(
-    'a period with no production still exports zeroes for every registered DIA',
-    () async {
-      final data = report(
-        ReportRequest(
-          kind: ReportKind.shift,
-          start: date,
-          end: end,
-          isRange: true,
-        ),
-        [],
-        [],
-      );
-      final layout = PdfReportLayout(data);
-      expect(data.period, 0);
-      expect(layout.sections.single.tables, hasLength(3));
-      expect(layout.recordCount, 9);
-      expect(layout.sections.single.tables.first.records.first, [
-        '25 Nov 2026',
-        '',
-        '',
-        'No production',
-        '0',
-        '0',
-        '0',
-        '0',
-      ]);
-      await checkPdf(data, 'zero-range');
-    },
-  );
+    expect(data.sections.single.records, hasLength(85));
+    expect(data.period, 95625);
+    await _checkPdf(data, 'daily-multipage');
+  });
 }

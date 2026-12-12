@@ -94,21 +94,21 @@ begin
     jsonb_build_array(jsonb_build_object('program_id',first_program,'quantity_kg','100')));
   if (select balance_kg from public.ukm_program_totals where id=first_program) <> 200 then
     raise exception 'Exact balance calculation failed.'; end if;
-  begin
-    perform public.ukm_save_production(job,entry_day-1,'night',
-      jsonb_build_array(jsonb_build_object('program_id',first_program,'quantity_kg','200.001')));
-    raise exception 'Expected overproduction prevention' using errcode='XX000';
-  exception when raise_exception then
-    if sqlerrm not like '%exceeds%' then raise; end if;
-  end;
+  perform public.ukm_save_production(job,entry_day-1,'night',
+    jsonb_build_array(jsonb_build_object('program_id',first_program,'quantity_kg','200.001')));
+  if (select excess_kg from public.ukm_program_totals where id=first_program) <> 0.001 then
+    raise exception 'Overproduction was not recorded accurately.';
+  end if;
+  perform public.ukm_delete_production(id,updated_at) from public.production_entries
+    where program_id=first_program and production_date=entry_day-1 and shift='night';
 
   select updated_at into strict edit_version from public.production_entries
     where program_id=first_program and production_date=entry_day and shift='night';
   perform public.ukm_save_production(job,entry_day,'night',jsonb_build_array(
     jsonb_build_object('program_id',first_program,'quantity_kg','300','version',edit_version),
     jsonb_build_object('program_id',second_program,'quantity_kg','300')));
-  if (select completed from public.ukm_jobs where id=job) is distinct from true then
-    raise exception 'Job completion did not follow program totals.'; end if;
+  if (select completed or not ready from public.ukm_jobs where id=job) then
+    raise exception 'Finishing the ordered quantity must leave the job ready for manual completion.'; end if;
 
   select updated_at into edit_version from public.jobs where id=job;
   begin

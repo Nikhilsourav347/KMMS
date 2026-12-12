@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/domain.dart';
+import '../../core/production_widgets.dart';
 import '../../core/repository.dart';
-import '../../core/theme.dart';
 import '../../core/widgets.dart';
 
 class JobsScreen extends ConsumerStatefulWidget {
@@ -135,25 +135,36 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
               children: [
                 for (final job in visible)
                   ListTile(
-                    onTap: () => showJobDetails(context, job),
+                    onTap: () => showJobDetails(
+                      context,
+                      job,
+                      allowReopen: widget.readOnly,
+                    ),
                     title: Text(
                       '${job['job_number']} · ${job['party']}',
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
-                    subtitle: Text(
-                      '${dbDateLabel(job['job_date'])} · ${kg(grams(job['produced_kg']))} / ${kg(grams(job['ordered_kg']))} kg',
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        Text(
+                          '${dbDateLabel(job['job_date'])} · ${kg(grams(job['produced_kg']))} / ${kg(grams(job['ordered_kg']))} kg',
+                        ),
+                        if (job['archived_at'] == null ||
+                            job['completed'] == true)
+                          ProductionStatusBadge(
+                            completed: job['completed'] == true,
+                            ready: job['ready'] == true,
+                            shortage: grams(job['loss_kg']),
+                            excess: grams(job['excess_kg']),
+                          ),
+                      ],
                     ),
                     leading: const Icon(Icons.assignment_outlined),
                     trailing: Wrap(
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (MediaQuery.sizeOf(context).width >= 570)
-                          ToneBadge(
-                            job['completed'] == true ? 'Completed' : 'Pending',
-                            job['completed'] == true
-                                ? runningGreen
-                                : pendingAmber,
-                          ),
                         if (!widget.readOnly && job['archived_at'] == null)
                           IconButton(
                             tooltip: 'Edit job ${job['job_number']}',
@@ -184,24 +195,74 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
   }
 }
 
-Future<void> showJobDetails(BuildContext context, RowData job) =>
-    showDialog<void>(
-      context: context,
-      builder: (_) => _JobDetails(job: job),
-    );
+Future<void> showJobDetails(
+  BuildContext context,
+  RowData job, {
+  bool allowReopen = false,
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _JobDetails(job: job, allowReopen: allowReopen),
+);
 
-class _JobDetails extends ConsumerWidget {
-  const _JobDetails({required this.job});
+class _JobDetails extends ConsumerStatefulWidget {
+  const _JobDetails({required this.job, required this.allowReopen});
   final RowData job;
+  final bool allowReopen;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_JobDetails> createState() => _JobDetailsState();
+}
+
+class _JobDetailsState extends ConsumerState<_JobDetails> {
+  final _reopening = <Object?>{};
+
+  Future<void> _reopen(RowData program, StaffOperations operations) async {
+    final id = program['id'];
+    if (!_reopening.add(id)) return;
+    setState(() {});
+    try {
+      final reason = await requestProductionReason(
+        context,
+        title: 'Reopen program?',
+        details: [
+          Text(
+            'Job ${widget.job['job_number']} · DIA ${program['dia']} · ${program['specification']}',
+          ),
+          const Text(
+            'Reopening allows production corrections and records the reason in the completion history.',
+          ),
+        ],
+        label: 'Correction reason',
+        reasonRequired: true,
+        action: 'Confirm Reopening',
+      );
+      if (!mounted || reason == null) return;
+      await operations.reopenProgram(program, reason);
+      if (mounted) {
+        ref.invalidate(programsProvider(widget.job['id'] as String));
+        ref.invalidate(jobsProvider);
+        notify(context, 'Program reopened for correction.');
+      }
+    } catch (error) {
+      if (mounted) notify(context, friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _reopening.remove(id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final job = widget.job;
     final id = job['id'] as String;
     final deleted = job['deleted'] == true;
     final liveJobs = deleted ? null : ref.watch(jobsProvider).value;
     final current = liveJobs?.where((row) => row['id'] == id).firstOrNull;
     final gone = deleted || (liveJobs != null && current == null);
     final summary = {...job, ...?current};
+    final operations =
+        widget.allowReopen && !gone && summary['archived_at'] == null
+        ? ref.watch(operationsProvider)
+        : null;
     final provider = programsProvider(id);
     final details = gone
         ? AsyncData(rows(job['programs']))
@@ -211,9 +272,14 @@ class _JobDetails extends ConsumerWidget {
         ? 'Deleted'
         : summary['archived_at'] != null
         ? 'Archived'
-        : summary['completed'] == true
-        ? 'Completed'
-        : 'Pending';
+        : productionStatus(
+            completed: summary['completed'] == true,
+            ready: summary['ready'] == true,
+          );
+    final total = ProgramProduction(
+      grams(summary['ordered_kg']),
+      grams(summary['produced_kg']),
+    );
     return AlertDialog(
       title: Text('Job ${summary['job_number']}'),
       content: SizedBox(
@@ -225,25 +291,49 @@ class _JobDetails extends ConsumerWidget {
             children: [
               Text('${summary['party']} · ${dbDateLabel(summary['job_date'])}'),
               Text('Yarn · ${summary['yarn']}'),
-              Text('Status · $status'),
+              if (gone || summary['archived_at'] != null)
+                Text('Status · $status'),
+              if (!gone &&
+                  (summary['archived_at'] == null ||
+                      summary['completed'] == true))
+                ProductionStatusBadge(
+                  completed: summary['completed'] == true,
+                  ready: summary['ready'] == true,
+                  shortage: grams(summary['loss_kg']),
+                  excess: grams(summary['excess_kg']),
+                  ordered: total.ordered,
+                ),
               const SizedBox(height: 12),
               loadView(details, (programs) {
                 final ordered = [
                   ...(programs.isEmpty ? rows(job['programs']) : programs),
                 ]..sort((a, b) => compareProgramDias(a, b, ribDias: ribDias));
                 return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 12,
                   children: [
+                    QuantityCards([
+                      ('Ordered Quantity', '${kg(total.ordered)} kg'),
+                      ('Actual Production', '${kg(total.actual)} kg'),
+                      (
+                        'Pending Quantity',
+                        '${kg(summary['pending_kg'] == null
+                            ? summary['completed'] == true
+                                  ? 0
+                                  : total.shortage
+                            : grams(summary['pending_kg']))} kg',
+                      ),
+                      ('Production Percentage', total.percentage),
+                    ]),
                     for (final p in ordered)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          'Program ${p['position']} · DIA ${p['dia']}',
-                        ),
-                        subtitle: Text(
-                          'Loop ${p['loop_length']} · ${p['specification']}\n'
-                          'Remarks · ${cellText(p['remarks'])}\n'
-                          'Ordered ${kg(grams(p['ordered_kg']))} kg · Cumulative production ${kg(grams(p['produced_kg']))} kg · Balance ${kg(grams(p['balance_kg']))} kg',
-                        ),
+                      _ProgramDetails(
+                        program: p,
+                        reopen:
+                            p['completion_version'] != null &&
+                                operations != null &&
+                                !_reopening.contains(p['id'])
+                            ? () => _reopen(p, operations)
+                            : null,
                       ),
                   ],
                 );
@@ -262,6 +352,69 @@ class _JobDetails extends ConsumerWidget {
   }
 }
 
+class _ProgramDetails extends StatelessWidget {
+  const _ProgramDetails({required this.program, this.reopen});
+  final RowData program;
+  final VoidCallback? reopen;
+
+  @override
+  Widget build(BuildContext context) {
+    final quantities = ProgramProduction(
+      grams(program['ordered_kg']),
+      grams(program['produced_kg']),
+    );
+    final completed = program['completed'] == true;
+    return Panel(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          Text(
+            'Program ${program['position']} · DIA ${program['dia']}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          Text('${program['specification']} · Loop ${program['loop_length']}'),
+          if ((program['remarks'] as String? ?? '').isNotEmpty)
+            Text('Remarks · ${program['remarks']}'),
+          ProductionStatusBadge(
+            completed: completed,
+            ready: quantities.eligible,
+            shortage: grams(program['loss_kg']),
+            excess: grams(program['excess_kg']),
+            ordered: quantities.ordered,
+          ),
+          QuantityCards([
+            ('Ordered Quantity', '${kg(quantities.ordered)} kg'),
+            ('Actual Production', '${kg(quantities.actual)} kg'),
+            (
+              'Pending Quantity',
+              '${kg(completed ? 0 : quantities.shortage)} kg',
+            ),
+            ('Production Percentage', quantities.percentage),
+          ]),
+          if (completed) ...[
+            if (program['legacy_completion'] == true)
+              const Text('Legacy completion · date and reason unavailable')
+            else ...[
+              Text(
+                'Completion Reason · ${cellText(program['completion_reason'])}',
+              ),
+              Text('Completed By · ${cellText(program['completed_by'])}'),
+              Text('Completed At · ${dbTimeLabel(program['completed_at'])}'),
+            ],
+            if (reopen != null)
+              OutlinedButton(
+                onPressed: reopen,
+                child: const Text('Reopen Program'),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _ProgramDraft {
   _ProgramDraft([RowData? row])
     : id = row?['id'],
@@ -271,7 +424,8 @@ class _ProgramDraft {
       order = TextEditingController(text: row?['ordered_kg']?.toString()),
       spec = TextEditingController(text: row?['specification']),
       remarks = TextEditingController(text: row?['remarks']),
-      hasHistory = row?['has_history'] == true;
+      hasHistory = row?['has_history'] == true,
+      finalized = row?['completed'] == true;
 
   static const custom = 'Others';
   late String? design = spec.text.isEmpty
@@ -284,6 +438,7 @@ class _ProgramDraft {
   final String? originalDia;
   String? dia;
   final bool hasHistory;
+  final bool finalized;
   final TextEditingController loop, order, spec, remarks;
 
   bool get empty =>
@@ -593,7 +748,7 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
 
   Widget _program(int index, _ProgramDraft p, List<String> active) {
     final theme = Theme.of(context);
-    final hasOutput = p.hasHistory;
+    final hasOutput = p.hasHistory || p.finalized;
     final dia = p.dia;
     final original = p.originalDia;
     final choices = {
@@ -667,7 +822,7 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
                     width: width,
                     child: TextField(
                       controller: p.order,
-                      enabled: !busy,
+                      enabled: !busy && !p.finalized,
                       keyboardType: const TextInputType.numberWithOptions(
                         decimal: true,
                       ),
@@ -677,6 +832,21 @@ class _JobEditorState extends ConsumerState<_JobEditor> {
                     ),
                   ),
                 ],
+              );
+            },
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: p.order,
+            builder: (context, value, _) {
+              final ordered = parseGrams(value.text) ?? 0;
+              if (ordered <= 0) return const SizedBox.shrink();
+              final tolerance = ProgramProduction(ordered, 0);
+              return Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: QuantityCards([
+                  ('Minimum Completion (90%)', '${tolerance.minimumKg} kg'),
+                  ('Maximum Tolerance (110%)', '${tolerance.maximumKg} kg'),
+                ], blue: true),
               );
             },
           ),

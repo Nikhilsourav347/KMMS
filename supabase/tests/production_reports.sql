@@ -39,8 +39,12 @@ begin
   select id into strict p2 from public.job_programs where job_id=a and position=2;
   select id into strict p3 from public.job_programs where job_id=b;
 
-  perform public.ukm_save_production(a,d-1,'morning',jsonb_build_array(
+  result := public.ukm_save_production_sheet(a,d-1,'morning',jsonb_build_array(
     jsonb_build_object('program_id',p1,'quantity_kg',20.125)));
+  if (result#>>'{programs,0,produced_kg}')::numeric is distinct from 20.125
+    or (result#>>'{programs,0,shift_kg}')::numeric is distinct from 20.125 then
+    raise exception 'The save transaction did not return the new production sheet.';
+  end if;
   perform public.ukm_save_production(a,d,'morning',jsonb_build_array(
     jsonb_build_object('program_id',p1,'quantity_kg',55.125)));
   perform public.ukm_save_production(a,d,'night',jsonb_build_array(
@@ -73,9 +77,18 @@ begin
         where (r->>'production_date')::date is distinct from d)
     or (select (r->>'balance_kg')::numeric from jsonb_array_elements(result->'programs') r
         where r->>'id'=p2::text) is distinct from 5
-    or (result#>>'{jobs,0,completed}')::boolean is distinct from true
+    or (result#>>'{jobs,0,completed}')::boolean is distinct from false
     or (result#>>'{jobs,0,completed_as_of}')::boolean is distinct from false then
     raise exception 'Job report merged shared-DIA programs or confused period and current totals.';
+  end if;
+  if jsonb_array_length(result->'entries')<>3
+    or (select (r->>'cumulative_kg')::numeric from jsonb_array_elements(result->'entries') r
+        where r->>'program_id'=p1::text and r->>'shift'='morning') is distinct from 75.25
+    or (select (r->>'balance_kg')::numeric from jsonb_array_elements(result->'entries') r
+        where r->>'program_id'=p1::text and r->>'shift'='morning') is distinct from 24.75
+    or (select sum((r->>'quantity_kg')::numeric) from jsonb_array_elements(result->'entries') r)
+        is distinct from 84.875 then
+    raise exception 'Individual shift records lost historical production, quantity or balance.';
   end if;
 
   result := public.ukm_production_report(d,d,'morning',null,null,null);
@@ -99,11 +112,15 @@ begin
 
   select id,updated_at into strict entry,version from public.production_entries
     where program_id=p2 and production_date=d+2 and shift='night';
-  perform public.ukm_save_production(a,d+2,'night',jsonb_build_array(
+  result := public.ukm_save_production_sheet(a,d+2,'night',jsonb_build_array(
     jsonb_build_object('program_id',p2,'version',version,'quantity_kg',4)));
+  if (select (r->>'produced_kg')::numeric from jsonb_array_elements(result->'programs') r
+      where r->>'id'=p2::text) is distinct from 9 then
+    raise exception 'Editing a shift returned an additive total.';
+  end if;
   result := public.ukm_production_report(null,null,null,party,null,null);
   if (result#>>'{jobs,0,completed}')::boolean is distinct from false then
-    raise exception 'Production edit did not reopen the completed job.';
+    raise exception 'Editing production automatically completed the job.';
   end if;
   select updated_at into strict version from public.production_entries where id=entry;
   perform public.ukm_delete_production(entry,version);

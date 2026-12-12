@@ -45,15 +45,15 @@ begin
   perform public.ukm_save_production(second_job,day,'morning',
     jsonb_build_array(jsonb_build_object('program_id',other_program,'quantity_kg',7)));
 
-  if not (select completed from public.ukm_jobs where id=completed_job) then
-    raise exception 'Initial production did not complete the job.';
+  if (select completed or not ready from public.ukm_jobs where id=completed_job) then
+    raise exception 'Initial production did not make the job ready for manual completion.';
   end if;
   select id,updated_at into strict entry_id,version from public.production_entries
     where program_id=second_program and production_date=day+1;
   perform public.ukm_save_production(completed_job,day+1,'night',
     jsonb_build_array(jsonb_build_object('program_id',second_program,'version',version,'quantity_kg',4)));
   if (select completed from public.ukm_jobs where id=completed_job) then
-    raise exception 'Editing production did not reopen the job.';
+    raise exception 'Editing production automatically completed the job.';
   end if;
   select updated_at into strict version from public.production_entries where id=entry_id;
   perform public.ukm_delete_production(entry_id,version);
@@ -62,6 +62,8 @@ begin
   end if;
   perform public.ukm_save_production(completed_job,day+1,'night',
     jsonb_build_array(jsonb_build_object('program_id',second_program,'quantity_kg',5)));
+  perform public.ukm_complete_program(first_program,100,100,null);
+  perform public.ukm_complete_program(second_program,5,5,null);
 
   report := public.ukm_report_selection(day,day,array[completed_job],array['28A']);
   if jsonb_array_length(report->'entries')<>2 or jsonb_array_length(report->'days')<>1

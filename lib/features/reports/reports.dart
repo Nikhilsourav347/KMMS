@@ -8,6 +8,7 @@ import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/domain.dart';
+import '../../core/production_widgets.dart';
 import '../../core/repository.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
@@ -127,14 +128,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           jobId: request.jobId,
           dia: request.dia,
         ),
-        ref.read(registeredMachinesProvider.future),
+        if (request.isShift)
+          Future.value(const <RowData>[])
+        else
+          ref.read(registeredMachinesProvider.future),
       ]);
       if (!mounted || token != generation) return;
       setState(
         () => report = ReportData(
           request,
           payload as RowData,
-          generated: DateTime.now(),
           machines: machines as List<RowData>,
         ),
       );
@@ -150,7 +153,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   @override
   Widget build(BuildContext context) {
     ref.listen(_productionRevision, _invalidate);
-    ref.listen(_registryRevision, _invalidate);
+    if (kind == ReportKind.job) ref.listen(_registryRevision, _invalidate);
 
     final isJob = kind == ReportKind.job;
     final parties = isJob ? ref.watch(_partiesProvider) : null;
@@ -376,7 +379,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             if (error case final message?) Notice(message),
             if (generated != null) ...[
               const SizedBox(height: 22),
-              ..._reportWidgets(generated),
+              _ReportDocument(generated),
             ],
           ],
         ),
@@ -632,184 +635,177 @@ class _ChoiceField<T> extends StatelessWidget {
   );
 }
 
-class _TintBlock extends StatelessWidget {
-  const _TintBlock({required this.child});
+class _ReportDocument extends StatelessWidget {
+  const _ReportDocument(this.report);
+  final ReportData report;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 12,
+    children: [
+      ColoredBox(
+        color: millBlue,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              const Logo(size: 34),
+              Expanded(
+                child: Column(
+                  spacing: 3,
+                  children: [
+                    Text(
+                      companyName.toUpperCase(),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      report.request.kind.heading,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 34),
+            ],
+          ),
+        ),
+      ),
+      _ReportStrip(child: Text(report.request.filters.join('   |   '))),
+      if (report.sections.isEmpty) const Notice(_noProduction),
+      for (final section in report.sections)
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _ReportStrip(heading: true, child: Text(section.title)),
+            if (section.info.isNotEmpty) ...[
+              _ReportTable(rows: _fields(section.info), widths: const [1, 2]),
+              const SizedBox(height: 8),
+            ],
+            if (section.records.isEmpty)
+              const _ReportTable(
+                rows: [
+                  ['No Production'],
+                ],
+                widths: [1],
+              )
+            else
+              _RecordTable(
+                key: ObjectKey(section),
+                report: report,
+                records: section.records,
+              ),
+            if (section.summary.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _ReportTable(
+                rows: _fields(section.summary),
+                columns: const ['Particulars', 'Details'],
+                widths: const [2, 1],
+                summary: true,
+              ),
+            ],
+            if (section.reason case final reason?)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Completion reason: $reason'),
+              ),
+            if (section.dailyTotal case final total?) _ReportTotal(total),
+          ],
+        ),
+      if (report.canExport) _ReportTotal(report.grandTotal, grand: true),
+    ],
+  );
+
+  List<List<String>> _fields(List<ReportField> fields) => [
+    for (final (label, value) in fields) [label, value],
+  ];
+}
+
+class _ReportStrip extends StatelessWidget {
+  const _ReportStrip({
+    required this.child,
+    this.heading = false,
+    this.grand = false,
+  });
   final Widget child;
+  final bool heading, grand;
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF263B56) : const Color(0xFFEAF1FC),
-        borderRadius: BorderRadius.circular(8),
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final background = grand
+        ? millBlue
+        : heading
+        ? (dark ? const Color(0xFF20374F) : const Color(0xFFEAF1FC))
+        : (dark ? theme.colorScheme.surfaceContainerHighest : softCream);
+    return ColoredBox(
+      color: background,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(
+            color: grand
+                ? Colors.white
+                : heading
+                ? theme.colorScheme.primary
+                : theme.colorScheme.onSurface,
+            fontWeight: heading || grand ? FontWeight.bold : null,
+          ),
+          child: child,
+        ),
       ),
-      child: child,
     );
   }
 }
 
-Iterable<Widget> _reportWidgets(ReportData report) sync* {
-  yield _ReportPanel(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+class _ReportTotal extends StatelessWidget {
+  const _ReportTotal(this.total, {this.grand = false});
+  final ReportTotal total;
+  final bool grand;
+
+  @override
+  Widget build(BuildContext context) => _ReportStrip(
+    grand: grand,
+    child: Row(
       children: [
-        Text(
-          report.request.title,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 8),
-        Text(report.request.filterLines().join('  •  ')),
-        const SizedBox(height: 12),
-        _TintBlock(
+        Expanded(
           child: Text(
-            'Total selected production · ${kg(report.period)} kg',
+            total.$1,
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          '${kg(total.$2)} kg',
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
       ],
     ),
   );
-  if (report.production.isEmpty) yield const Notice(_noProduction);
-  if (report.request.isShift) {
-    final jobsByDia = <String, List<(ReportJob, ReportSection)>>{};
-    for (final job in report.jobs) {
-      for (final section in job.sections) {
-        (jobsByDia[section.dia] ??= []).add((job, section));
-      }
-    }
-    for (final section in report.diaSections) {
-      yield const SizedBox(height: 14);
-      yield _ReportPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _DiaHeading(section.title),
-            for (final (job, jobSection)
-                in jobsByDia[section.dia] ??
-                    const <(ReportJob, ReportSection)>[]) ...[
-              const SizedBox(height: 10),
-              _Details(job.details(screen: true, section: jobSection)),
-              ..._programDetails(jobSection.programs),
-            ],
-            _SectionTable(
-              key: ValueKey(section),
-              section: section,
-              columns: report.columns,
-              numericFrom: 6,
-              showHeading: false,
-            ),
-          ],
-        ),
-      );
-    }
-  } else {
-    for (final job in report.jobs) {
-      yield const SizedBox(height: 20);
-      yield _ReportPanel(child: _Details(job.details(screen: true)));
-      for (final section in job.sections) {
-        yield const SizedBox(height: 14);
-        yield _ReportPanel(
-          child: _SectionTable(
-            key: ValueKey(section),
-            section: section,
-            columns: report.columns,
-            numericFrom: 6,
-          ),
-        );
-      }
-    }
-  }
 }
 
-class _Details extends StatelessWidget {
-  const _Details(this.details);
-  final List<(String, String)> details;
+class _RecordTable extends StatefulWidget {
+  const _RecordTable({super.key, required this.report, required this.records});
+  final ReportData report;
+  final List<List<String>> records;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final width = constraints.maxWidth;
-      final columns = width >= 640
-          ? 3
-          : width >= 340
-          ? 2
-          : 1;
-      return Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          for (final (label, value) in details)
-            SizedBox(
-              width: (width - (columns - 1) * 12) / columns,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFFC3CDDA)
-                          : const Color(0xFF64748B),
-                    ),
-                  ),
-                  Text(
-                    value,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      );
-    },
-  );
+  State<_RecordTable> createState() => _RecordTableState();
 }
 
-class _DiaHeading extends StatelessWidget {
-  const _DiaHeading(this.title);
-  final String title;
-
-  @override
-  Widget build(BuildContext context) => _TintBlock(
-    child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-  );
-}
-
-Iterable<Widget> _programDetails(List<ReportProgram> programs) sync* {
-  for (final program in programs) {
-    yield Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Text(
-        '${program.label} · ${program.design} · Loop length ${program.loop} · '
-        'Ordered ${kg(program.ordered)} kg · Cumulative ${kg(program.produced)} kg · '
-        'Balance ${kg(program.balance)} kg',
-      ),
-    );
-  }
-}
-
-class _SectionTable extends StatefulWidget {
-  const _SectionTable({
-    super.key,
-    required this.section,
-    required this.columns,
-    required this.numericFrom,
-    this.showHeading = true,
-  });
-  final ReportSection section;
-  final List<String> columns;
-  final int numericFrom;
-  final bool showHeading;
-
-  @override
-  State<_SectionTable> createState() => _SectionTableState();
-}
-
-class _SectionTableState extends State<_SectionTable> {
-  static const size = 20;
+class _RecordTableState extends State<_RecordTable> {
+  static const pageSize = 25;
   final scroll = ScrollController();
   int page = 0;
 
@@ -821,92 +817,52 @@ class _SectionTableState extends State<_SectionTable> {
 
   @override
   Widget build(BuildContext context) {
-    final records = widget.section.records;
-    final theme = Theme.of(context);
+    final records = widget.records;
+    final start = page * pageSize;
+    final end = min(start + pageSize, records.length);
+    final report = widget.report;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.showHeading) ...[
-          _DiaHeading(widget.section.title),
-          ..._programDetails(widget.section.programs),
-        ],
-        const SizedBox(height: 10),
-        if (records.isEmpty)
-          const Text('No production in this DIA section.')
-        else
-          Scrollbar(
-            controller: scroll,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
+        LayoutBuilder(
+          builder: (context, bounds) {
+            final width = max(
+              bounds.maxWidth,
+              report.request.isShift ? 560.0 : 510.0,
+            );
+            return Scrollbar(
               controller: scroll,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.only(bottom: 10),
-              child: DataTable(
-                headingRowColor: WidgetStatePropertyAll(
-                  theme.brightness == Brightness.dark
-                      ? const Color(0xFF263B56)
-                      : const Color(0xFFEAF1FC),
+              thumbVisibility: width > bounds.maxWidth,
+              child: SingleChildScrollView(
+                controller: scroll,
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.only(
+                  bottom: width > bounds.maxWidth ? 8 : 0,
                 ),
-                headingTextStyle: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: theme.brightness == Brightness.dark
-                      ? theme.colorScheme.onSurface
-                      : const Color(0xFF1E293B),
+                child: SizedBox(
+                  width: width,
+                  child: _ReportTable(
+                    rows: records.sublist(start, end),
+                    columns: report.columns,
+                    widths: report.columnWeights,
+                    numericFrom: report.numericFrom,
+                  ),
                 ),
-                dataRowMinHeight: 40,
-                dataRowMaxHeight: double.infinity,
-                horizontalMargin: 12,
-                columnSpacing: 20,
-                columns: [
-                  for (final (index, title) in widget.columns.indexed)
-                    DataColumn(
-                      label: Text(title),
-                      numeric: index >= widget.numericFrom,
-                    ),
-                ],
-                rows: [
-                  for (final (index, row)
-                      in records.skip(page * size).take(size).indexed)
-                    DataRow(
-                      color: index.isOdd
-                          ? WidgetStatePropertyAll(
-                              theme.colorScheme.surfaceContainerHighest
-                                  .withValues(alpha: .26),
-                            )
-                          : null,
-                      cells: [
-                        for (final cell in row)
-                          DataCell(
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 220),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 6,
-                                ),
-                                child: Text(cell),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                ],
               ),
-            ),
-          ),
-        if (records.length > size)
+            );
+          },
+        ),
+        if (records.length > pageSize)
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              Text(
-                '${page * size + 1}–${min((page + 1) * size, records.length)} of ${records.length}',
-              ),
+              Text('${start + 1}–$end of ${records.length}'),
               IconButton(
                 onPressed: page == 0 ? null : () => setState(() => page--),
                 tooltip: 'Previous page',
                 icon: const Icon(Icons.chevron_left),
               ),
               IconButton(
-                onPressed: (page + 1) * size >= records.length
+                onPressed: end == records.length
                     ? null
                     : () => setState(() => page++),
                 tooltip: 'Next page',
@@ -914,13 +870,87 @@ class _SectionTableState extends State<_SectionTable> {
               ),
             ],
           ),
-        const SizedBox(height: 8),
-        Text(
-          'DIA production total · ${kg(widget.section.total)} kg',
-          style: theme.textTheme.titleSmall,
-        ),
       ],
     );
+  }
+}
+
+class _ReportTable extends StatelessWidget {
+  const _ReportTable({
+    required this.rows,
+    required this.widths,
+    this.columns,
+    this.numericFrom,
+    this.summary = false,
+  });
+  final List<List<String>> rows;
+  final List<double> widths;
+  final List<String>? columns;
+  final int? numericFrom;
+  final bool summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final border = dark
+        ? theme.colorScheme.outlineVariant
+        : const Color(0xFFDCE4EE);
+    final heading = dark
+        ? theme.colorScheme.surfaceContainerHighest
+        : const Color(0xFFF1F5F9);
+    final background = dark ? theme.colorScheme.surface : Colors.white;
+
+    TableRow row(List<String> cells, {bool header = false}) => TableRow(
+      decoration: BoxDecoration(color: header ? heading : background),
+      children: [
+        for (final (index, value) in cells.indexed)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Text(
+              value,
+              textAlign:
+                  (numericFrom != null && index >= numericFrom!) ||
+                      (summary && index == 1 && value.endsWith(' kg'))
+                  ? TextAlign.right
+                  : TextAlign.left,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: header || (summary && index == 1)
+                    ? FontWeight.bold
+                    : null,
+                color: summary && !header && index == 1
+                    ? _summaryColor(cells.first, value, theme)
+                    : null,
+              ),
+            ),
+          ),
+      ],
+    );
+    return Table(
+      border: TableBorder.all(color: border),
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      columnWidths: {
+        for (final (index, width) in widths.indexed)
+          index: FlexColumnWidth(width),
+      },
+      children: [
+        if (columns case final headers?) row(headers, header: true),
+        for (final cells in rows) row(cells),
+      ],
+    );
+  }
+
+  Color? _summaryColor(String label, String value, ThemeData theme) {
+    final dark = theme.brightness == Brightness.dark;
+    return switch ((label, value)) {
+      ('Completion Status', 'Completed') =>
+        dark ? const Color(0xFF91E6AD) : completionGreen,
+      ('Completion Status', 'Pending') || ('Accepted Production Shortage', _) =>
+        dark ? const Color(0xFFFAD68A) : productionAmber,
+      ('Excess Production' || 'Completion Status', _) =>
+        theme.colorScheme.primary,
+      _ => null,
+    };
   }
 }
 
@@ -1004,7 +1034,9 @@ class _PdfReportScreenState extends ConsumerState<PdfReportScreen> {
   @override
   Widget build(BuildContext context) {
     ref.listen(_productionRevision, _invalidate);
-    ref.listen(_registryRevision, _invalidate);
+    if (!widget.report.request.isShift) {
+      ref.listen(_registryRevision, _invalidate);
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('PDF preview')),
       body: SafeArea(

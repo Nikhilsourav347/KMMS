@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/domain.dart';
+import '../../core/production_widgets.dart';
 import '../../core/repository.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
@@ -54,34 +56,132 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   bool busy = false;
   bool remoteChanges = false;
   bool _confirmingFilters = false;
+  int _refreshVersion = 0;
+  Map<String, String> _retainedDraft = const {};
   @override
   bool get wantKeepAlive => true;
 
-  void _read() {
-    remoteChanges = false;
-    _sheetKey = GlobalKey<_SheetState>();
+  void _read([Map<String, String> draft = const {}]) {
+    _resetSheet(draft);
     final id = jobId;
     details = id == null || dia == null || date == null || shift == null
         ? null
         : ref.read(repositoryProvider).productionSheet(id, date!, shift!);
   }
 
-  Future<void> save(List<RowData> changes) async {
-    if (busy || _confirmingFilters) return;
+  void _resetSheet(Map<String, String> draft) {
+    _refreshVersion++;
+    remoteChanges = false;
+    _retainedDraft = draft;
+    _sheetKey = GlobalKey<_SheetState>();
+  }
+
+  void _showSavedSheet(RowData result, [Map<String, String> draft = const {}]) {
+    _resetSheet(draft);
+    details = SynchronousFuture(result);
+  }
+
+  Future<void> _refreshSavedSheet() async {
+    final id = jobId;
+    if (id == null || date == null || shift == null) return;
+    final version = ++_refreshVersion;
+    try {
+      final result = await ref
+          .read(repositoryProvider)
+          .productionSheet(id, date!, shift!);
+      if (!mounted || version != _refreshVersion) return;
+      if (busy || _sheetKey.currentState?.changed == true) {
+        setState(() => remoteChanges = true);
+      } else {
+        setState(() => _showSavedSheet(result));
+      }
+    } catch (_) {
+      if (mounted && version == _refreshVersion) {
+        setState(() => remoteChanges = true);
+      }
+    }
+  }
+
+  Future<void> _complete(RowData job, RowData program) async {
+    final operations = ref.read(operationsProvider);
+    final saved = _savedProduction(program);
+    if (operations == null ||
+        busy ||
+        _confirmingFilters ||
+        !saved.eligible ||
+        program['completed'] == true) {
+      return;
+    }
+    final drafts = _sheetKey.currentState?.draftQuantities() ?? {};
+    final discardDraft = drafts.remove(program['id']) != null;
     setState(() => busy = true);
     try {
-      final approved = await confirm(
+      final reason = await requestProductionReason(
         context,
-        'Save shift production?',
-        '${changes.length} program(s) · ${prettyDate(date!)} · ${shift!.label} shift',
-        action: 'Save',
+        title: 'Complete program?',
+        details: [
+          Text('Job ${job['job_number']} · ${job['party']}'),
+          Text(
+            'DIA ${program['dia']} · ${program['specification']} · Loop ${program['loop_length']}',
+          ),
+          QuantityCards([
+            ('Ordered Quantity', '${kg(saved.ordered)} kg'),
+            ('Actual Cumulative Production', '${kg(saved.actual)} kg'),
+            (
+              'Production Loss',
+              '${kg(saved.shortage)} kg (${saved.percentageOf(saved.shortage)})',
+            ),
+            (
+              'Excess Production',
+              '${kg(saved.excess)} kg (${saved.percentageOf(saved.excess)})',
+            ),
+          ], blue: true),
+          if (saved.aboveTolerance)
+            const Text('Saved production is above the 110% tolerance.'),
+          if (discardDraft)
+            const Text(
+              'Completion uses saved production and will discard this program’s unsaved quantity.',
+            ),
+        ],
+        label: saved.shortage > 0
+            ? 'Production loss reason'
+            : saved.excess > 0
+            ? 'Excess production reason'
+            : 'Completion reason (optional)',
+        reasonRequired: saved.actual != saved.ordered,
+        action: 'Confirm Completion',
       );
-      if (!mounted || !approved) return;
-      await ref
-          .read(repositoryProvider)
-          .saveProduction(jobId!, date!, shift!, changes);
+      if (!mounted || reason == null) return;
+      await operations.completeProgram(program, reason);
       if (mounted) {
-        setState(_read);
+        ref.invalidate(_productionChoicesProvider);
+        setState(() => _read(drafts));
+        notify(context, 'Program completed.');
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => remoteChanges = true);
+        notify(context, friendlyError(error));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> save(RowData change) async {
+    if (busy || _confirmingFilters) return;
+    final drafts = _sheetKey.currentState?.draftQuantities() ?? {};
+    drafts.remove(change['program_id']);
+    setState(() => busy = true);
+    try {
+      final saved = await ref.read(repositoryProvider).saveProduction(
+        jobId!,
+        date!,
+        shift!,
+        [change],
+      );
+      if (mounted) {
+        setState(() => _showSavedSheet(saved, drafts));
         notify(context, 'Production saved.');
       }
     } catch (e) {
@@ -119,6 +219,7 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   Widget build(BuildContext context) {
     super.build(context);
     final ribDias = ref.watch(ribDiasProvider);
+    final canComplete = ref.watch(operationsProvider) != null;
     ref.listen(
       revisionsProvider(Dataset.production).select((update) => update.value),
       (_, revision) {
@@ -126,7 +227,7 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
         if (busy || _sheetKey.currentState?.changed == true) {
           if (!remoteChanges) setState(() => remoteChanges = true);
         } else {
-          setState(_read);
+          _refreshSavedSheet();
         }
       },
     );
@@ -251,7 +352,11 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
                 dia: dia!,
                 shift: shift!,
                 busy: busy,
+                initialDraft: _retainedDraft,
                 onSave: save,
+                onComplete: canComplete
+                    ? (program) => _complete(job, program)
+                    : null,
                 refresh: () => _changeFilters(() {}),
               );
             },
@@ -322,6 +427,13 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   }
 }
 
+ProgramProduction _savedProduction(RowData program) => ProgramProduction(
+  grams(program['ordered_kg']),
+  program['produced_kg'] == null
+      ? grams(program['previous_kg']) + grams(program['shift_kg'])
+      : grams(program['produced_kg']),
+);
+
 class _Sheet extends StatefulWidget {
   const _Sheet({
     super.key,
@@ -330,7 +442,9 @@ class _Sheet extends StatefulWidget {
     required this.dia,
     required this.shift,
     required this.busy,
+    required this.initialDraft,
     required this.onSave,
+    required this.onComplete,
     required this.refresh,
   });
   final RowData job;
@@ -338,29 +452,47 @@ class _Sheet extends StatefulWidget {
   final String dia;
   final Shift shift;
   final bool busy;
-  final Future<void> Function(List<RowData>) onSave;
+  final Map<String, String> initialDraft;
+  final ValueChanged<RowData> onSave;
+  final ValueChanged<RowData>? onComplete;
   final VoidCallback refresh;
+
   @override
   State<_Sheet> createState() => _SheetState();
 }
 
 class _SheetState extends State<_Sheet> {
-  final form = GlobalKey<FormState>();
   final fields = <String, TextEditingController>{};
-  bool get changed => widget.programs.any((p) {
-    final original = p['shift_kg'];
-    final entry = fields[p['id']]?.text.trim() ?? '';
+  final fieldKeys = <String, GlobalKey<FormFieldState<String>>>{};
+
+  bool _changed(RowData program) {
+    if (program['completed'] == true) return false;
+    final original = program['shift_kg'];
+    final entry = fields[program['id']]?.text.trim() ?? '';
     return original == null
         ? entry.isNotEmpty
         : parseGrams(entry) != grams(original);
-  });
+  }
+
+  bool get changed => widget.programs.any(_changed);
+
+  Map<String, String> draftQuantities() => {
+    for (final program in widget.programs)
+      if (_changed(program))
+        program['id'] as String: fields[program['id']]!.text,
+  };
 
   @override
   void initState() {
     super.initState();
-    for (final p in widget.programs) {
-      fields[p['id']] = TextEditingController(
-        text: p['shift_kg'] == null ? '' : kg(grams(p['shift_kg'])),
+    for (final program in widget.programs) {
+      if (program['completed'] == true) continue;
+      final id = program['id'] as String;
+      final shift = program['shift_kg'];
+      fieldKeys[id] = GlobalKey<FormFieldState<String>>();
+      fields[id] = TextEditingController(
+        text:
+            widget.initialDraft[id] ?? (shift == null ? '' : kg(grams(shift))),
       );
     }
   }
@@ -373,200 +505,225 @@ class _SheetState extends State<_Sheet> {
     super.dispose();
   }
 
-  Future<void> apply() async {
-    if (!form.currentState!.validate()) return;
-    final lines = <RowData>[];
-    for (final p in widget.programs) {
-      final text = fields[p['id']]!.text.trim();
-      final parsed = parseGrams(text);
-      if ((text.isNotEmpty && (parsed == null || parsed < 0)) ||
-          (text.isEmpty && p['shift_kg'] != null)) {
-        notify(context, 'Check the entered quantities for DIA ${p['dia']}.');
-        return;
-      }
-      if (parsed == null) continue;
-      if (p['shift_kg'] != null && parsed == grams(p['shift_kg'])) continue;
-      lines.add({
-        'program_id': p['id'],
-        'quantity_kg': kg(parsed),
-        'version': p['shift_version'],
-      });
-    }
-    if (lines.isEmpty) {
-      notify(context, 'Enter at least one new or corrected quantity.');
+  void apply(RowData program) {
+    final id = program['id'] as String;
+    if (!fieldKeys[id]!.currentState!.validate()) return;
+    if (!_changed(program)) {
+      notify(context, 'Enter a new or corrected quantity.');
       return;
     }
-    await widget.onSave(lines);
+    widget.onSave({
+      'program_id': id,
+      'quantity_kg': kg(parseGrams(fields[id]!.text)!),
+      'version': program['shift_version'],
+    });
   }
 
   @override
-  Widget build(BuildContext context) => Form(
-    key: form,
-    child: Column(
+  Widget build(BuildContext context) {
+    final job = widget.job;
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
       children: [
-        Panel(
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Job ${widget.job['job_number']} · ${widget.job['party']}',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text('Yarn · ${widget.job['yarn']}'),
-                    Text(
-                      widget.job['completed'] == true ? 'Completed' : 'Pending',
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Reload job and production',
-                onPressed: widget.busy ? null : widget.refresh,
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        if (widget.programs.isEmpty)
-          const Notice('This job has no programs for the selected DIA.')
-        else ...[
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Panel(
+        Row(
+          children: [
+            Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 3,
                 children: [
                   Text(
-                    'DIA ${widget.dia}',
+                    'Job ${job['job_number']} · ${job['party']}',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
-                  for (final p in widget.programs) ...[
-                    const Divider(height: 26),
-                    _ProductionLine(
-                      program: p,
-                      field: fields[p['id']]!,
-                      shift: widget.shift,
-                      enabled: !widget.busy,
-                    ),
-                  ],
+                  if ((job['yarn'] as String? ?? '').isNotEmpty)
+                    Text('Yarn · ${job['yarn']}'),
                 ],
               ),
             ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton.icon(
-              onPressed: widget.busy ? null : apply,
-              icon: const Icon(Icons.save_outlined),
-              label: Text(widget.busy ? 'Saving…' : 'Save Production'),
+            IconButton(
+              tooltip: 'Reload job and production',
+              onPressed: widget.busy ? null : widget.refresh,
+              icon: const Icon(Icons.refresh),
             ),
+          ],
+        ),
+        if (widget.programs.isEmpty)
+          const Notice('This job has no programs for the selected DIA.')
+        else ...[
+          Text(
+            'DIA ${widget.dia}',
+            style: Theme.of(context).textTheme.titleLarge,
           ),
+          for (final program in widget.programs)
+            _ProductionLine(
+              program: program,
+              field: fields[program['id']],
+              fieldKey: fieldKeys[program['id']],
+              shift: widget.shift,
+              busy: widget.busy,
+              save: () => apply(program),
+              complete: widget.onComplete == null
+                  ? null
+                  : () => widget.onComplete!(program),
+            ),
         ],
       ],
-    ),
-  );
+    );
+  }
 }
 
 class _ProductionLine extends StatelessWidget {
   const _ProductionLine({
     required this.program,
     required this.field,
+    required this.fieldKey,
     required this.shift,
-    required this.enabled,
+    required this.busy,
+    required this.save,
+    required this.complete,
   });
+
   final RowData program;
-  final TextEditingController field;
+  final TextEditingController? field;
+  final GlobalKey<FormFieldState<String>>? fieldKey;
   final Shift shift;
-  final bool enabled;
+  final bool busy;
+  final VoidCallback save;
+  final VoidCallback? complete;
+
   @override
   Widget build(BuildContext context) {
-    final ordered = grams(program['ordered_kg']);
-    final previous = grams(program['previous_kg']);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Program ${program['position']} · ${program['specification']}',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        Text(
-          'Loop length ${program['loop_length']} · Remarks ${cellText(program['remarks'])}',
-        ),
-        const SizedBox(height: 10),
-        ValueListenableBuilder<TextEditingValue>(
-          valueListenable: field,
-          builder: (context, value, _) {
-            final current = parseGrams(value.text) ?? 0;
-            final cumulative = previous + current;
-            final balance = ordered - cumulative;
-            return Table(
-              children: [
-                TableRow(
-                  children: [
-                    for (final title in [
-                      'Ordered',
-                      'Previous',
-                      '${shift.label} shift',
-                      'Cumulative',
-                      'Balance',
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Text(
-                          title,
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                      ),
-                  ],
-                ),
-                TableRow(
-                  children: [
-                    Text(kg(ordered)),
-                    Text(kg(previous)),
-                    Text(kg(current)),
-                    Text(kg(cumulative)),
-                    Text(
-                      kg(balance),
-                      style: TextStyle(color: balance < 0 ? stoppedRed : null),
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 9),
-        SizedBox(
-          width: 290,
-          child: TextFormField(
-            controller: field,
-            enabled: enabled,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              labelText: '${shift.label} Shift Production (KG)',
-              helperText: program['shift_version'] == null
-                  ? null
-                  : 'Saved entry · edit to correct',
-            ),
-            validator: (value) {
-              if ((value ?? '').trim().isEmpty) {
-                return program['shift_version'] == null
-                    ? null
-                    : 'Enter 0 to correct a saved entry to zero.';
-              }
-              final number = parseGrams(value);
-              return number == null || number < 0
-                  ? 'Use a non-negative number with up to 3 decimals.'
-                  : null;
-            },
+    final saved = _savedProduction(program);
+    final completed = program['completed'] == true;
+    final remarks = (program['remarks'] as String? ?? '').trim();
+    return Panel(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          Text(
+            'Program ${program['position']} · ${program['specification']}',
+            style: Theme.of(context).textTheme.titleMedium,
           ),
-        ),
-      ],
+          if (program['loop_length'] != null || remarks.isNotEmpty)
+            Text(
+              [
+                if (program['loop_length'] != null)
+                  'Loop length ${program['loop_length']}',
+                if (remarks.isNotEmpty) remarks,
+              ].join(' · '),
+            ),
+          if (!completed)
+            TextFormField(
+              key: fieldKey,
+              controller: field,
+              enabled: !busy,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: '${shift.label} Shift Production (kg)',
+                helperText: program['shift_version'] == null
+                    ? null
+                    : 'Saved entry · edit to correct',
+              ),
+              validator: (value) {
+                final number = parseGrams(value);
+                return number == null || number < 0 || number >= 1000000000000
+                    ? 'Enter a non-negative quantity with up to 3 decimal places.'
+                    : null;
+              },
+            ),
+          QuantityCards([
+            ('Total Ordered Quantity', '${kg(saved.ordered)} kg'),
+            ('Total Production', '${kg(saved.actual)} kg'),
+          ]),
+          _ProductionProgress(production: saved),
+          if (completed)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ProductionStatusBadge(
+                completed: true,
+                ready: false,
+                shortage: grams(program['loss_kg']),
+                excess: grams(program['excess_kg']),
+              ),
+            )
+          else ...[
+            if (saved.shortage > 0 || saved.excess > 0)
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (saved.shortage > 0)
+                    ToneBadge(
+                      'Shortage: ${kg(saved.shortage)} kg',
+                      productionAmber,
+                    ),
+                  if (saved.excess > 0)
+                    ToneBadge('Excess: ${kg(saved.excess)} kg', millBlue),
+                  if (saved.aboveTolerance)
+                    const ToneBadge('Above 110% tolerance', productionAmber),
+                ],
+              ),
+            FilledButton(
+              key: ValueKey('save-production-${program['id']}'),
+              onPressed: busy ? null : save,
+              child: const Text('Save Production'),
+            ),
+            if (complete != null)
+              if (saved.eligible)
+                FilledButton(
+                  key: ValueKey('complete-${program['id']}'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: completionGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: busy ? null : complete,
+                  child: const Text('Complete Program'),
+                )
+              else
+                Text(
+                  '${kg(saved.additionalToComplete)} kg more saved production required to complete.',
+                ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ProductionProgress extends StatelessWidget {
+  const _ProductionProgress({required this.production});
+  final ProgramProduction production;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: 'Production progress',
+      value: production.percentage,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 5,
+        children: [
+          Text(
+            'Production progress · ${production.percentage}',
+            style: theme.textTheme.labelLarge,
+          ),
+          LinearProgressIndicator(
+            value: production.fraction.clamp(0.0, 1.0),
+            minHeight: 8,
+            borderRadius: BorderRadius.circular(4),
+            color: production.aboveTolerance
+                ? productionAmber
+                : theme.colorScheme.primary,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -794,7 +951,9 @@ class _ProductionHistoryState extends ConsumerState<_ProductionHistory> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text('${kg(grams(e['quantity_kg']))} kg'),
-                              if (canEdit)
+                              if (canEdit &&
+                                  e['program_completed'] != true &&
+                                  e['job_archived'] != true)
                                 PopupMenuButton<bool>(
                                   tooltip: 'Production entry actions',
                                   enabled: !pending.contains(e['id']),

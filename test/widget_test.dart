@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ukm/app/dashboard.dart';
 import 'package:ukm/app/startup.dart';
@@ -45,6 +46,7 @@ class _ProductionFixture implements MillData {
   };
   final sheetCalls = <(String, DateTime, Shift)>[];
   int productionWrites = 0;
+  bool failProduction = false;
   bool reportHasData = false;
   int historyDays = 1;
 
@@ -157,13 +159,39 @@ class _ProductionFixture implements MillData {
       for (final job in selected)
         _reportPayload(start, jobId: job['id'] as String, shift: shift),
     ];
+    final days = [
+      for (final payload in payloads)
+        for (final day in rows(payload['days']))
+          if (dia == null || day['dia'] == dia) day,
+    ];
     return {
-      for (final section in ['jobs', 'programs', 'days'])
+      for (final section in ['jobs', 'programs'])
         section: [
           for (final payload in payloads)
             for (final row in rows(payload[section]))
               if (section == 'jobs' || dia == null || row['dia'] == dia) row,
         ],
+      'entries': [
+        for (final day in days)
+          for (final entryShift in Shift.values)
+            if (shift == null || shift == entryShift)
+              {
+                'program_id': day['program_id'],
+                'production_date': day['production_date'],
+                'shift': entryShift.name,
+                'quantity_kg':
+                    day[entryShift == Shift.morning
+                        ? 'morning_kg'
+                        : 'night_kg'],
+                'cumulative_kg':
+                    grams(day['cumulative_kg']) / 1000 -
+                    (shift == null && entryShift == Shift.morning ? 20 : 0),
+                'balance_kg':
+                    100 -
+                    grams(day['cumulative_kg']) / 1000 +
+                    (shift == null && entryShift == Shift.morning ? 20 : 0),
+              },
+      ],
     };
   }
 
@@ -202,6 +230,7 @@ class _ProductionFixture implements MillData {
       'ordered_kg': 100,
       'period_kg': 20,
       'produced_kg': dailyAmount * (openingDays + days),
+      'balance_kg': 100 - dailyAmount * (openingDays + days),
       'completed': (job ?? testJob)['completed'] == true,
       'job_date': isoDate(indiaToday()),
     };
@@ -288,18 +317,22 @@ class _ProductionFixture implements MillData {
   }
 
   @override
-  Future<void> saveProduction(
+  Future<RowData> saveProduction(
     String jobId,
     DateTime date,
     Shift shift,
     List<RowData> lines,
   ) async {
+    if (failProduction) {
+      throw const MillError('Could not save this production entry.');
+    }
     productionWrites++;
     entries.putIfAbsent(shift, () => {}).addAll({
       for (final line in lines)
         line['program_id'] as String: line['quantity_kg'],
     });
     productionChanges.add(++revision);
+    return productionSheet(jobId, date, shift);
   }
 
   @override
@@ -371,6 +404,82 @@ class _StaffFixture extends _ProductionFixture implements StaffOperations {
     removed.add(job['id'] as String);
     productionChanges.add(++revision);
     return true;
+  }
+}
+
+class _CompletionFixture extends _StaffFixture {
+  String? reason;
+  String? correction;
+  int completions = 0;
+
+  RowData get program {
+    final shift = entries[Shift.morning]?['program-24'];
+    final produced = 1400000 + grams(shift);
+    final tolerance = ProgramProduction(1600000, produced);
+    return {
+      'id': 'program-24',
+      'dia': '24',
+      'position': 1,
+      'ordered_kg': 1600,
+      'specification': 'Single Jersey',
+      'loop_length': 2.65,
+      'produced_kg': kg(produced),
+      'previous_kg': 1400,
+      'shift_kg': shift,
+      'shift_version': shift == null ? null : 'version-1',
+      'completed': reason != null,
+      'ready': reason == null && tolerance.eligible,
+      'loss_kg': reason == null ? 0 : kg(tolerance.shortage),
+      'pending_kg': reason == null ? kg(tolerance.shortage) : 0,
+      'completion_reason': reason,
+      'completion_version': reason == null ? null : '2026-11-25T10:00:00Z',
+      'completed_at': reason == null ? null : '2026-11-25T10:00:00Z',
+      'completed_by': 'Fixture Manager',
+    };
+  }
+
+  @override
+  Future<List<RowData>> jobs() async => [
+    {...testJob, ...program, 'id': 'test', 'job_date': '2026-11-25'},
+  ];
+
+  @override
+  Future<List<RowData>> programs(String jobId) async => [program];
+
+  @override
+  Future<List<RowData>> productionChoices() async => [
+    if (reason == null)
+      {
+        ...testJob,
+        'party': {'name': 'Fixture party'},
+        'programs': [
+          {'dia': '24'},
+        ],
+      },
+  ];
+
+  @override
+  Future<RowData> productionSheet(
+    String jobId,
+    DateTime date,
+    Shift shift,
+  ) async => {
+    'job': (await jobs()).single,
+    'programs': [program],
+  };
+
+  @override
+  Future<void> completeProgram(RowData program, String reason) async {
+    completions++;
+    this.reason = reason;
+    productionChanges.add(++revision);
+  }
+
+  @override
+  Future<void> reopenProgram(RowData program, String reason) async {
+    correction = reason;
+    this.reason = null;
+    productionChanges.add(++revision);
   }
 }
 
@@ -771,7 +880,7 @@ void main() {
         expect(find.text('DIA 24'), findsNothing);
         expect(find.text('DIA 26'), findsNothing);
         expect(
-          find.text('${shift.label} Shift Production (KG)'),
+          find.text('${shift.label} Shift Production (kg)'),
           findsNWidgets(2),
         );
         final fields = find.byType(TextFormField);
@@ -781,34 +890,46 @@ void main() {
           await tester.ensureVisible(input);
           await tester.enterText(input, '$value');
         }
-        expect(find.text('Cumulative'), findsNWidgets(2));
-        expect(find.text('${10 + quantities.first}'), findsOneWidget);
-        expect(find.text('${100 - 10 - quantities.first}'), findsOneWidget);
-        final save = find.text('Save Production');
-        await tester.ensureVisible(save);
-        await tester.pumpAndSettle();
-        final submit = tester
-            .widget<FilledButton>(
-              find.ancestor(
-                of: save,
-                matching: find.byWidgetPredicate(
-                  (widget) => widget is FilledButton,
-                ),
-              ),
-            )
-            .onPressed!;
-        await tester.tap(save);
+        await tester.pump();
+        expect(find.text('Total Production'), findsNWidgets(2));
+        expect(find.text('Previous Production'), findsNothing);
+        expect(find.text('Minimum Completion (90%)'), findsNothing);
+        final firstSave = find.byKey(const ValueKey('save-production-30A'));
+        if (shift == Shift.morning) {
+          store.failProduction = true;
+          tester.widget<FilledButton>(firstSave).onPressed!();
+          await tester.pumpAndSettle();
+          expect(store.entries[shift], isNull);
+          expect(
+            find.text('Could not save this production entry.'),
+            findsOneWidget,
+          );
+          expect(find.text('11 kg'), findsNothing);
+          store.failProduction = false;
+        }
+        final submit = tester.widget<FilledButton>(firstSave).onPressed!;
+        submit();
         submit();
         await tester.pumpAndSettle();
-        expect(find.text('Save shift production?'), findsOneWidget);
-        await tester.tap(find.text('Save'));
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('${10 + quantities.first} kg'), findsOneWidget);
+        expect(store.entries[shift]!.keys, ['30A']);
+        expect(
+          tester.widget<TextFormField>(fields.at(1)).controller!.text,
+          '${quantities.last}',
+        );
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('save-production-30A-extra')),
+            )
+            .onPressed!();
         await tester.pumpAndSettle();
         expect(
           store.entries[shift]!.values.map(grams).toList(),
           quantities.map((value) => value * 1000).toList(),
         );
       }
-      expect(store.productionWrites, 2);
+      expect(store.productionWrites, 4);
       expect(store.entries[Shift.morning]!.keys, ['30A', '30A-extra']);
       expect(store.entries[Shift.night]!.keys, ['30A', '30A-extra']);
       expect(find.text('Saved entry · edit to correct'), findsNWidgets(2));
@@ -827,6 +948,104 @@ void main() {
       expect(store.sheetCalls, hasLength(calls));
       expect(find.text('Select DIA'), findsOneWidget);
       expect(find.text('Select job number'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Managers complete saved production and Admins reopen for correction',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = _CompletionFixture();
+      addTearDown(store.close);
+      Future<void> show(Widget screen) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [millDataProvider.overrideWithValue(store)],
+            child: MaterialApp(home: Scaffold(body: screen)),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> tap(String label) async {
+        final button = find.text(label);
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      await show(const ProductionScreen());
+      await tap('Production date');
+      await tap('OK');
+      await tap('Day');
+      tester
+          .widget<DropdownButton<String>>(find.byType(DropdownButton<String>))
+          .onChanged!('24');
+      await tester.pumpAndSettle();
+      await tap('Select job number');
+      await tap('QA-024 · Fixture party');
+      final complete = find.byKey(const ValueKey('complete-program-24'));
+      expect(complete, findsNothing);
+      expect(
+        find.text('40 kg more saved production required to complete.'),
+        findsOneWidget,
+      );
+      final quantity = find.byType(TextFormField);
+      await tester.ensureVisible(quantity);
+      await tester.enterText(quantity, '150');
+      await tester.pumpAndSettle();
+      expect(find.text('1400 kg'), findsOneWidget);
+      expect(find.text('1550 kg'), findsNothing);
+      expect(complete, findsNothing);
+      await tap('Save Production');
+      expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+      expect(find.text('1550 kg'), findsOneWidget);
+
+      await tap('Complete Program');
+      expect(find.text('50 kg (3.125%)'), findsOneWidget);
+      await tap('Cancel');
+      expect(store.completions, 0);
+      await tap('Complete Program');
+      await tap('Confirm Completion');
+      expect(find.text('Enter a reason to continue.'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Production loss reason'),
+        'Yarn losses',
+      );
+      await tap('Confirm Completion');
+      expect(store.completions, 1);
+      expect(find.text('Save Production'), findsNothing);
+
+      await show(const JobsScreen());
+      expect(find.text('Shortage: 50 kg'), findsOneWidget);
+      await tap('QA-024 · Fixture party');
+      expect(find.text('Reopen Program'), findsNothing);
+      expect(find.text('Completion Reason · Yarn losses'), findsOneWidget);
+      await tap('Close');
+      await show(const JobsScreen(readOnly: true));
+      await tap('QA-024 · Fixture party');
+      await tap('Reopen Program');
+      await tap('Confirm Reopening');
+      expect(find.text('Enter a reason to continue.'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Correction reason'),
+        'Wrong shift entry',
+      );
+      await tap('Confirm Reopening');
+      expect(store.reason, isNull);
+      expect(store.correction, 'Wrong shift entry');
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Ready to Complete'),
+        ),
+        findsWidgets,
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -859,7 +1078,7 @@ void main() {
       ('Party name', 'Fixture party'),
       ('Yarn details', 'Cotton'),
       ('Loop length', '2.5'),
-      ('Quantity (kg)', '50'),
+      ('Quantity (kg)', '50.001'),
     ]) {
       final field = find
           .byWidgetPredicate(
@@ -872,6 +1091,8 @@ void main() {
     }
     final dia = find.text('Select DIA').first;
     await tester.pumpAndSettle();
+    expect(find.text('45.0009 kg'), findsOneWidget);
+    expect(find.text('55.0011 kg'), findsOneWidget);
     await Scrollable.ensureVisible(tester.element(dia), alignment: .5);
     await tester.pumpAndSettle();
     await tester.tap(dia);
@@ -1061,10 +1282,10 @@ void main() {
       null,
       null,
     ));
-    expect(find.text('Total selected production · 150 kg'), findsOneWidget);
+    expect(find.text('150 kg'), findsOneWidget);
     final generateReport = find.text('Generate Report');
     final generatePdf = find.text('Generate PDF');
-    final total = find.text('Total selected production · 150 kg');
+    final total = find.text('TOTAL PRODUCTION');
     expect(
       tester.getTopLeft(generateReport).dy,
       lessThan(tester.getTopLeft(generatePdf).dy),
@@ -1091,16 +1312,16 @@ void main() {
       '26',
     ));
     expect(find.text('Completed'), findsOneWidget);
-    expect(find.text('Total selected production · 75 kg'), findsOneWidget);
+    expect(find.text('75 kg'), findsWidgets);
     final today = indiaToday();
     final oldest = DateTime(today.year, today.month, today.day - 2);
     for (final date in [oldest, today]) {
       expect(
         find.descendant(
-          of: find.byType(DataTable),
-          matching: find.text(prettyDate(date)),
+          of: find.byType(Table),
+          matching: find.text(DateFormat('dd/MM/yyyy').format(date)),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
     }
 
@@ -1174,19 +1395,26 @@ void main() {
         'test',
         '30A',
       ));
-      expect(find.text('Total selected production · 25 kg'), findsOneWidget);
-      expect(
-        find.textContaining('Cumulative 50 kg · Balance 50 kg'),
-        findsOneWidget,
+      expect(find.text('25 kg'), findsWidgets);
+      expect(find.text('Cumulative Production'), findsOneWidget);
+      expect(find.text('50 kg'), findsWidgets);
+      final table = find.ancestor(
+        of: find.text('S.No'),
+        matching: find.byType(Table),
       );
-      final table = find.byType(DataTable);
-      expect(tester.widget<DataTable>(table).rows, hasLength(1));
+      expect(tester.widget<Table>(table).children, hasLength(3));
       expect(
-        find.descendant(of: table, matching: find.text(prettyDate(yesterday))),
-        findsOneWidget,
+        find.descendant(
+          of: table,
+          matching: find.text(DateFormat('dd/MM/yyyy').format(yesterday)),
+        ),
+        findsNWidgets(2),
       );
       expect(
-        find.descendant(of: table, matching: find.text(prettyDate(today))),
+        find.descendant(
+          of: table,
+          matching: find.text(DateFormat('dd/MM/yyyy').format(today)),
+        ),
         findsNothing,
       );
       expect(find.text('Generate PDF'), findsOneWidget);
@@ -1197,7 +1425,7 @@ void main() {
   );
 
   testWidgets(
-    'date and shift report uses both date modes and always groups by DIA',
+    'date and shift report groups by date and keeps separate shift records',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1180, 1600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1225,13 +1453,15 @@ void main() {
         null,
         null,
       ));
-      expect(find.text('Total selected production · 5 kg'), findsOneWidget);
-      expect(find.text('DIA 30A'), findsWidgets);
+      expect(find.text('5 kg'), findsNWidgets(2));
+      expect(
+        find.text('Date: ${DateFormat('dd/MM/yyyy').format(today)}'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('DIA 30A'), findsNothing);
       expect(
         tester.getTopLeft(find.text('Generate PDF')).dy,
-        lessThan(
-          tester.getTopLeft(find.text('Total selected production · 5 kg')).dy,
-        ),
+        lessThan(tester.getTopLeft(find.text('TOTAL PRODUCTION')).dy),
       );
       await tapReportLabel(tester, 'Date Range');
       await setReportDate(tester, 'To Date', yesterday);
@@ -1259,7 +1489,7 @@ void main() {
         null,
         null,
       ));
-      expect(find.text('Total selected production · 20 kg'), findsOneWidget);
+      expect(find.text('20 kg'), findsNWidgets(2));
       await tapReportLabel(tester, 'Both');
       expect(find.text('Generate PDF'), findsNothing);
       await tapReportLabel(tester, 'Generate Report');
@@ -1271,8 +1501,11 @@ void main() {
         null,
         null,
       ));
-      expect(find.text('Total selected production · 25 kg'), findsOneWidget);
-      expect(find.text('DIA production total · 25 kg'), findsOneWidget);
+      expect(find.text('25 kg'), findsNWidgets(2));
+      expect(find.text('TOTAL PRODUCTION OF DATE RANGE'), findsOneWidget);
+      expect(find.text('Total Production of the Day'), findsNWidgets(2));
+      expect(find.text('No Production'), findsOneWidget);
+      expect(find.text('Cumulative (kg)'), findsNothing);
     },
   );
 
@@ -1328,11 +1561,23 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tapReportLabel(tester, 'QA-024 · Fixture party');
-      expect(find.text('Status · Pending'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Pending'),
+        ),
+        findsOneWidget,
+      );
       store.testJob['completed'] = true;
       store.productionChanges.add(++store.revision);
       await tester.pumpAndSettle();
-      expect(find.text('Status · Completed'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Completed'),
+        ),
+        findsOneWidget,
+      );
       await tapReportLabel(tester, 'Close');
 
       for (final role in StaffRole.values) {
@@ -1354,7 +1599,7 @@ void main() {
         await tapReportLabel(tester, 'Fixture party');
         await tapReportLabel(tester, 'Generate Report');
         final queries = store.productionReportCalls.length;
-        expect(find.text('Total selected production · 25 kg'), findsOneWidget);
+        expect(find.text('TOTAL PRODUCTION'), findsOneWidget);
         expect(find.text('Generate PDF'), findsOneWidget);
         store.productionChanges.add(++store.revision);
         await tester.pumpAndSettle();

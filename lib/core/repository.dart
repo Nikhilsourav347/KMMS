@@ -97,6 +97,8 @@ abstract interface class StaffOperations {
   });
   Future<bool> removeJob(RowData job);
   Future<void> deleteProduction(RowData entry);
+  Future<void> completeProgram(RowData program, String reason);
+  Future<void> reopenProgram(RowData program, String reason);
   Future<RowData> inbox();
   Future<void> markRead({int? id, int? through});
   Future<List<RowData>> scheduleUpdates();
@@ -138,7 +140,7 @@ abstract interface class MillData {
   Future<List<RowData>> programs(String jobId);
   Future<List<RowData>> productionChoices();
   Future<RowData> productionSheet(String jobId, DateTime date, Shift shift);
-  Future<void> saveProduction(
+  Future<RowData> saveProduction(
     String jobId,
     DateTime date,
     Shift shift,

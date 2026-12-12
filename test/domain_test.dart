@@ -32,6 +32,43 @@ void main() {
     expect(parseGrams('1e2'), isNull);
   });
 
+  test('program tolerance handles both boundaries and fractional grams', () {
+    for (final (actual, eligible, shortage, excess, aboveTolerance) in [
+      (1300, false, 300, 0, false),
+      (1439, false, 161, 0, false),
+      (1440, true, 160, 0, false),
+      (1500, true, 100, 0, false),
+      (1550, true, 50, 0, false),
+      (1600, true, 0, 0, false),
+      (1650, true, 0, 50, false),
+      (1760, true, 0, 160, false),
+      (1800, true, 0, 200, true),
+    ]) {
+      final production = ProgramProduction(grams(1600), grams(actual));
+      expect(production.minimumKg, '1440');
+      expect(production.maximumKg, '1760');
+      expect(production.eligible, eligible);
+      expect(production.shortage, grams(shortage));
+      expect(production.excess, grams(excess));
+      expect(production.aboveTolerance, aboveTolerance);
+    }
+    final short = ProgramProduction(grams(1600), grams(1550));
+    expect(short.percentageOf(short.shortage), '3.125%');
+    expect(
+      ProgramProduction(grams(1600), grams(1400)).additionalToComplete,
+      grams(40),
+    );
+    final decimal = ProgramProduction(grams('1600.001'), grams(1440));
+    expect(decimal.minimumKg, '1440.0009');
+    expect(decimal.maximumKg, '1760.0011');
+    expect(decimal.eligible, isFalse);
+    expect(decimal.additionalToComplete, 1);
+    expect(
+      ProgramProduction(decimal.ordered, decimal.actual + 1).eligible,
+      isTrue,
+    );
+  });
+
   test('DIA identifiers sort by number and then suffix', () {
     expect(
       sortedDias([

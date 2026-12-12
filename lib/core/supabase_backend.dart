@@ -271,7 +271,7 @@ class SupabaseMill implements MillData, StaffOperations {
         _machineStatusChanged();
       case 'schedules':
         _changed([Dataset.schedule]);
-      case 'production_entries' || 'jobs':
+      case 'production_entries' || 'jobs' || 'ukm_program_completions':
         _changed([Dataset.jobs, Dataset.production]);
       case 'job_programs' || 'parties' || 'specifications':
         _changed([Dataset.jobs, Dataset.production]);
@@ -293,6 +293,7 @@ class SupabaseMill implements MillData, StaffOperations {
       'jobs',
       'job_programs',
       'production_entries',
+      'ukm_program_completions',
       'parties',
       'specifications',
       'ukm_events',
@@ -562,14 +563,34 @@ class SupabaseMill implements MillData, StaffOperations {
   @override
   Future<List<RowData>> productionChoices() => _pages(
     (start, end) => client
-        .from('jobs')
-        .select(
-          'id,job_number,party:parties(name),programs:job_programs!inner(dia)',
-        )
-        .isFilter('archived_at', null)
+        .from('ukm_production_choices')
+        .select('id,job_number,party,programs')
         .order('job_date', ascending: false)
         .order('id')
         .range(start, end),
+  );
+
+  @override
+  Future<void> completeProgram(RowData program, String reason) => _mutate(
+    'ukm_complete_program',
+    {
+      'p_program': program['id'],
+      'p_ordered': kg(grams(program['ordered_kg'])),
+      'p_actual': kg(grams(program['produced_kg'])),
+      'p_reason': reason,
+    },
+    [Dataset.jobs, Dataset.production],
+  );
+
+  @override
+  Future<void> reopenProgram(RowData program, String reason) => _mutate(
+    'ukm_reopen_program',
+    {
+      'p_program': program['id'],
+      'p_version': program['completion_version'],
+      'p_reason': reason,
+    },
+    [Dataset.jobs, Dataset.production],
   );
 
   @override
@@ -586,21 +607,23 @@ class SupabaseMill implements MillData, StaffOperations {
           as RowData;
 
   @override
-  Future<void> saveProduction(
+  Future<RowData> saveProduction(
     String jobId,
     DateTime date,
     Shift shift,
     List<RowData> lines,
-  ) => _mutate(
-    'ukm_save_production',
-    {
-      'p_job': jobId,
-      'p_date': isoDate(date),
-      'p_shift': shift.name,
-      'p_lines': lines,
-    },
-    [Dataset.jobs, Dataset.production],
-  );
+  ) async {
+    final result =
+        await _rpc('ukm_save_production_sheet', {
+              'p_job': jobId,
+              'p_date': isoDate(date),
+              'p_shift': shift.name,
+              'p_lines': lines,
+            })
+            as RowData;
+    _changed([Dataset.jobs, Dataset.production]);
+    return result;
+  }
 
   @override
   Future<RowData> report({
@@ -610,12 +633,11 @@ class SupabaseMill implements MillData, StaffOperations {
     String? jobId,
     String? dia,
   }) async =>
-      await _rpc('ukm_report', {
+      await _rpc('ukm_production_history', {
             'p_start': start == null ? null : isoDate(start),
             'p_end': end == null ? null : isoDate(end),
             'p_shift': shift?.name,
             'p_job': jobId,
-            'p_party': null,
             'p_dia': dia,
           })
           as RowData;

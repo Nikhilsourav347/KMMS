@@ -205,6 +205,37 @@ String kg(int grams) {
   return '${grams.isNegative ? '-' : ''}$integer${fraction.isEmpty ? '' : '.$fraction'}';
 }
 
+class ProgramProduction {
+  const ProgramProduction(this.ordered, this.actual);
+
+  final int ordered;
+  final int actual;
+
+  // Thresholds are in tenths of a gram so a three-decimal order keeps its
+  // exact 90% and 110% quantities.
+  String get minimumKg => _thresholdKg(ordered * 9);
+  String get maximumKg => _thresholdKg(ordered * 11);
+  bool get eligible => ordered > 0 && actual * 10 >= ordered * 9;
+  bool get aboveTolerance => ordered > 0 && actual * 10 > ordered * 11;
+  int get additionalToComplete => _positive((ordered * 9 + 9) ~/ 10 - actual);
+  int get shortage => _positive(ordered - actual);
+  int get excess => _positive(actual - ordered);
+  double get fraction => ordered == 0 ? 0 : actual / ordered;
+  String get percentage => percentageOf(actual);
+
+  String percentageOf(int grams) => ordered == 0
+      ? '0%'
+      : '${(grams * 100 / ordered).toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')}%';
+
+  static int _positive(int value) => value > 0 ? value : 0;
+
+  static String _thresholdKg(int tenths) {
+    final fraction = (tenths % 10000).toString().padLeft(4, '0');
+    final digits = fraction.replaceFirst(RegExp(r'0+$'), '');
+    return '${tenths ~/ 10000}${digits.isEmpty ? '' : '.$digits'}';
+  }
+}
+
 String percent(int produced, int ordered) =>
     ordered == 0 ? '0%' : '${(produced * 100 / ordered).toStringAsFixed(1)}%';
 
