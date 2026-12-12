@@ -108,7 +108,8 @@ String machineDiaLabel(RowData machine) {
 
 enum StaffRole {
   admin('Admin'),
-  manager('Manager');
+  manager('Manager'),
+  operator('Operator');
 
   const StaffRole(this.label);
   final String label;
@@ -128,25 +129,36 @@ enum Module {
   jobs('Job Entry'),
   production('Production Entry'),
   reports('Reports'),
+  operators('Operator Management'),
   profile('Profile');
 
   const Module(this.label);
   final String label;
 
-  bool availableTo(StaffRole role) =>
-      role == StaffRole.manager || this != production;
+  bool availableTo(StaffRole role) => switch (role) {
+    StaffRole.operator => this == profile,
+    StaffRole.manager => true,
+    StaffRole.admin => this != production,
+  };
 
-  String titleFor(StaffRole role) =>
-      this == jobs && role == StaffRole.admin ? 'Job Monitoring' : label;
+  String titleFor(StaffRole role) => switch ((this, role)) {
+    (jobs, StaffRole.admin) => 'Job Monitoring',
+    (operators, StaffRole.admin) => 'Operator Details',
+    _ => label,
+  };
 }
 
 class Staff {
-  const Staff(this.name, this.role);
+  const Staff(this.name, this.role, {this.passwordChangeRequired = false});
   final String name;
   final StaffRole role;
+  final bool passwordChangeRequired;
 
-  factory Staff.fromRow(RowData row) =>
-      Staff(row['full_name'] as String, StaffRole.values.byName(row['role']));
+  factory Staff.fromRow(RowData row) => Staff(
+    row['full_name'] as String,
+    StaffRole.values.byName(row['role']),
+    passwordChangeRequired: row['password_change_required'] == true,
+  );
 }
 
 // Asia/Kolkata currently observes UTC+05:30 year-round.

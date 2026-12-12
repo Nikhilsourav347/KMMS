@@ -642,7 +642,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final role in StaffRole.values) {
+  for (final role in const [StaffRole.admin, StaffRole.manager]) {
     testWidgets(
       'restores ${role.label} session and returns to sign-in on logout',
       (tester) async {
@@ -679,7 +679,7 @@ void main() {
     expect(find.byType(LoginScreen), findsOneWidget);
   });
 
-  testWidgets('login shows the two roles and password visibility', (
+  testWidgets('login shows the three roles and password visibility', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -690,6 +690,7 @@ void main() {
     );
     expect(find.text('Manager Login'), findsOneWidget);
     expect(find.text('Admin Login'), findsOneWidget);
+    expect(find.text('Operator Login'), findsOneWidget);
     final password = find.byType(TextFormField).last;
     expect(
       tester
@@ -744,7 +745,34 @@ void main() {
     expect(find.textContaining('one-time code'), findsOneWidget);
   });
 
-  for (final role in StaffRole.values) {
+  testWidgets(
+    'operator login validates its issued mobile and has no email recovery',
+    (tester) async {
+      final auth = _StartupAuth();
+      await tester.pumpWidget(MaterialApp(home: LoginScreen(auth: auth)));
+      await tester.tap(find.text('Operator Login'));
+      await tester.pumpAndSettle();
+      expect(find.text('Login mobile'), findsOneWidget);
+      expect(find.text('Email address'), findsNothing);
+      expect(find.text('Forgot password?'), findsNothing);
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.first, '12');
+      await tester.enterText(fields.last, 'operator-password');
+      final action = find.byKey(const ValueKey('sign-in-action'));
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(auth.lastLogin, isNull);
+      expect(find.text('Enter your 10–15 digit login mobile.'), findsOneWidget);
+      await tester.enterText(fields.first, '9876543210');
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(auth.lastLogin, '9876543210');
+      expect(auth.lastRole, StaffRole.operator);
+    },
+  );
+
+  for (final role in const [StaffRole.admin, StaffRole.manager]) {
     for (final size in [const Size(390, 844), const Size(1300, 900)]) {
       testWidgets(
         '${role.label} dashboard at ${size.width}px shows authorized modules',
@@ -1594,7 +1622,7 @@ void main() {
       );
       await tapReportLabel(tester, 'Close');
 
-      for (final role in StaffRole.values) {
+      for (final role in const [StaffRole.admin, StaffRole.manager]) {
         await tester.pumpWidget(
           ProviderScope(
             key: ValueKey(role),
@@ -1629,7 +1657,7 @@ void main() {
     },
   );
 
-  for (final role in StaffRole.values) {
+  for (final role in const [StaffRole.admin, StaffRole.manager]) {
     testWidgets('${role.label} opens the shared responsive Reports cards', (
       tester,
     ) async {
@@ -1717,6 +1745,8 @@ void main() {
 class _StartupAuth implements MillAuth {
   final events = StreamController<AuthFlow>.broadcast();
   String? recoveryEmail;
+  String? lastLogin;
+  StaffRole? lastRole;
   @override
   Staff? currentStaff;
   @override
@@ -1736,6 +1766,8 @@ class _StartupAuth implements MillAuth {
   };
   @override
   Future<Staff> signIn(String email, String password, {StaffRole? role}) async {
+    lastLogin = email;
+    lastRole = role;
     throw const MillError('The email address or password is incorrect.');
   }
 

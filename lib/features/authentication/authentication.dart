@@ -123,15 +123,19 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                                 const SizedBox(height: 20),
                                 SegmentedButton<StaffRole>(
-                                  direction: bounds.maxWidth < 290
+                                  direction: bounds.maxWidth < 600
                                       ? Axis.vertical
                                       : Axis.horizontal,
                                   showSelectedIcon: false,
                                   selected: {role},
                                   onSelectionChanged: busy
                                       ? null
-                                      : (values) =>
-                                            setState(() => role = values.first),
+                                      : (values) => setState(() {
+                                          role = values.first;
+                                          email.clear();
+                                          error = null;
+                                          needsVerification = false;
+                                        }),
                                   segments: const [
                                     ButtonSegment(
                                       value: StaffRole.manager,
@@ -141,6 +145,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                       value: StaffRole.admin,
                                       label: Text('Admin Login'),
                                     ),
+                                    ButtonSegment(
+                                      value: StaffRole.operator,
+                                      label: Text('Operator Login'),
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 16),
@@ -148,15 +156,28 @@ class _LoginScreenState extends State<LoginScreen> {
                                   controller: email,
                                   enabled: !busy,
                                   autofillHints: const [AutofillHints.username],
-                                  keyboardType: TextInputType.emailAddress,
+                                  keyboardType: role == StaffRole.operator
+                                      ? TextInputType.phone
+                                      : TextInputType.emailAddress,
                                   textInputAction: TextInputAction.next,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Email address',
-                                    prefixIcon: Icon(Icons.mail_outline),
+                                  decoration: InputDecoration(
+                                    labelText: role == StaffRole.operator
+                                        ? 'Login mobile'
+                                        : 'Email address',
+                                    prefixIcon: Icon(
+                                      role == StaffRole.operator
+                                          ? Icons.phone_outlined
+                                          : Icons.mail_outline,
+                                    ),
                                   ),
-                                  validator: (value) => validEmail(value ?? '')
-                                      ? null
-                                      : 'Enter a valid work email.',
+                                  validator: (value) =>
+                                      role == StaffRole.operator
+                                      ? (validOperatorLogin(value ?? '')
+                                            ? null
+                                            : 'Enter your 10–15 digit login mobile.')
+                                      : (validEmail(value ?? '')
+                                            ? null
+                                            : 'Enter a valid work email.'),
                                 ),
                                 const SizedBox(height: 12),
                                 TextFormField(
@@ -188,23 +209,31 @@ class _LoginScreenState extends State<LoginScreen> {
                                     ),
                                   ),
                                 ),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: TextButton(
-                                    onPressed: busy
-                                        ? null
-                                        : () => showDialog<void>(
-                                            context: context,
-                                            barrierDismissible: false,
-                                            builder: (_) =>
-                                                ForgotPasswordDialog(
-                                                  auth: widget.auth,
-                                                  initialEmail: email.text,
-                                                ),
-                                          ),
-                                    child: const Text('Forgot password?'),
+                                if (role == StaffRole.operator)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 12),
+                                    child: Text(
+                                      'Use the login and password issued by your Manager. Ask your Manager if you need a password reset.',
+                                    ),
+                                  )
+                                else
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton(
+                                      onPressed: busy
+                                          ? null
+                                          : () => showDialog<void>(
+                                              context: context,
+                                              barrierDismissible: false,
+                                              builder: (_) =>
+                                                  ForgotPasswordDialog(
+                                                    auth: widget.auth,
+                                                    initialEmail: email.text,
+                                                  ),
+                                            ),
+                                      child: const Text('Forgot password?'),
+                                    ),
                                   ),
-                                ),
                                 if (error case final message?)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 10),

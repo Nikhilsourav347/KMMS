@@ -467,7 +467,7 @@ class _SheetState extends State<_Sheet> {
 
   bool _changed(RowData program) {
     if (program['completed'] == true) return false;
-    final original = program['shift_kg'];
+    final original = program['manual_kg'] ?? program['shift_kg'];
     final entry = fields[program['id']]?.text.trim() ?? '';
     return original == null
         ? entry.isNotEmpty
@@ -488,7 +488,7 @@ class _SheetState extends State<_Sheet> {
     for (final program in widget.programs) {
       if (program['completed'] == true) continue;
       final id = program['id'] as String;
-      final shift = program['shift_kg'];
+      final shift = program['manual_kg'] ?? program['shift_kg'];
       fieldKeys[id] = GlobalKey<FormFieldState<String>>();
       fields[id] = TextEditingController(
         text:
@@ -516,6 +516,7 @@ class _SheetState extends State<_Sheet> {
       'program_id': id,
       'quantity_kg': kg(parseGrams(fields[id]!.text)!),
       'version': program['shift_version'],
+      'manual_component': true,
     });
   }
 
@@ -625,8 +626,12 @@ class _ProductionLine extends StatelessWidget {
                 decimal: true,
               ),
               decoration: InputDecoration(
-                labelText: '${shift.label} Shift Production (kg)',
-                helperText: program['shift_version'] == null
+                labelText: grams(program['approved_operator_kg']) > 0
+                    ? '${shift.label} Shift Manual Production (kg)'
+                    : '${shift.label} Shift Production (kg)',
+                helperText: grams(program['approved_operator_kg']) > 0
+                    ? '${kg(grams(program['approved_operator_kg']))} kg from approved operator rolls is included separately.'
+                    : program['shift_version'] == null
                     ? null
                     : 'Saved entry · edit to correct',
               ),

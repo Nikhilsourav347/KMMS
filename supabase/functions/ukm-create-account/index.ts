@@ -6,32 +6,19 @@ const headers = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
   "Content-Type": "application/json",
 };
-
-const respond = (status: number, body: object) =>
-  new Response(JSON.stringify(body), { status, headers });
+const respond = (status: number, body: object) => new Response(JSON.stringify(body), { status, headers });
+const initialPassword = (name: string, phone: string) => name.replace(/\s/g, "") + phone.slice(0, 5);
+const strongPassword = () => "Km!" + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))));
+function sameSecret(actual: string, expected: string): boolean {
+  const a = new TextEncoder().encode(actual), b = new TextEncoder().encode(expected);
+  let difference = a.length ^ b.length;
+  for (let index = 0; index < Math.max(a.length, b.length); index++) difference |= (a[index] ?? 0) ^ (b[index] ?? 0);
+  return difference === 0;
+}
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "POST") return respond(405, { message: "Use POST." });
-
-  const token = request.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
-  const url = Deno.env.get("SUPABASE_URL");
-  const projectKeys = Deno.env.get("SUPABASE_SECRET_KEYS");
-  const secret = (projectKeys ? JSON.parse(projectKeys).default : undefined) ||
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!url || !secret) return respond(503, { message: "Staff provisioning is unavailable." });
-  if (!token) return respond(401, { message: "Sign in again." });
-
-  const service = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
-  // Never use an unverified request claim to grant access to the admin client.
-  const { data: { user }, error: tokenError } = await service.auth.getUser(token);
-  if (tokenError || !user) return respond(401, { message: "Sign in again." });
-  const { data: profile, error: profileError } = await service
-    .from("profiles").select("role, disabled_at").eq("id", user.id).maybeSingle();
-  if (profileError || profile?.role !== "admin" || profile.disabled_at !== null) {
-    return respond(403, { message: "Administrator access is required." });
-  }
-
   let input: Record<string, unknown>;
   try {
     const body = await request.text();
@@ -41,30 +28,137 @@ Deno.serve(async (request) => {
   } catch {
     return respond(400, { message: "Invalid account details." });
   }
+  const url = Deno.env.get("SUPABASE_URL");
+  const projectKeys = Deno.env.get("SUPABASE_SECRET_KEYS");
+  const secret = (projectKeys ? JSON.parse(projectKeys).default : undefined) || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !secret) return respond(503, { message: "Staff provisioning is unavailable." });
+  const options = { auth: { persistSession: false, autoRefreshToken: false } };
+  const service = createClient(url, secret, options);
 
-  const { role, password } = input;
+  async function verifyTemporary(login: string, password: string) {
+    if (!/^[0-9]{10,15}$/.test(login) || new TextEncoder().encode(password).length > 1024) return null;
+    const { data: operator, error } = await service.rpc("ukm_operator_temporary_attempt", { p_login: login });
+    if (error || !operator) return null;
+    const { data: account, error: accountError } = await service.auth.admin.getUserById(operator.id);
+    const snapshot = account.user?.app_metadata?.ukm_staff_provisioning;
+    if (accountError || !account.user?.email || typeof snapshot?.full_name !== "string" ||
+        !sameSecret(password.trim(), initialPassword(snapshot.full_name, operator.login))) return null;
+    const { data: accepted, error: successError } = await service.rpc("ukm_operator_temporary_success", {
+      p_operator: operator.id, p_version: operator.credential_version,
+    });
+    return successError || accepted !== true ? null : { operator, user: account.user };
+  }
+
+  if (input.action === "operator_temporary_login") {
+    const login = typeof input.login === "string" ? input.login.replace(/[^0-9]/g, "") : "";
+    const password = typeof input.password === "string" ? input.password : "";
+    const verified = await verifyTemporary(login, password);
+    const invalid = () => respond(401, { message: "The login or password is incorrect." });
+    if (!verified) return invalid();
+    // Temporary credentials use a session bridge so the Auth password policy
+    // remains at least 12 characters for all ordinary accounts and passwords.
+    const { data: link, error: linkError } = await service.auth.admin.generateLink({ type: "magiclink", email: verified.user.email! });
+    if (linkError || !link.properties?.hashed_token) return invalid();
+    const verifier = createClient(url, secret, options);
+    const { data: session, error: sessionError } = await verifier.auth.verifyOtp({ type: "email", token_hash: link.properties.hashed_token });
+    if (sessionError || session.user?.id !== verified.operator.id || !session.session) return invalid();
+    return respond(200, { refresh_token: session.session.refresh_token });
+  }
+
+  const token = request.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+  if (!token) return respond(401, { message: "Sign in again." });
+  const { data: { user }, error: tokenError } = await service.auth.getUser(token);
+  if (tokenError || !user) return respond(401, { message: "Sign in again." });
+  const { data: profile, error: profileError } = await service.from("profiles")
+    .select("role,disabled_at,full_name").eq("id", user.id).maybeSingle();
+  if (profileError || !["admin", "manager", "operator"].includes(profile?.role) || profile.disabled_at !== null) {
+    return respond(403, { message: "Authorized staff access is required." });
+  }
+
+  if (input.action === "change_operator_password") {
+    if (profile.role !== "operator") return respond(403, { message: "Operator access is required." });
+    const current = input.current_password, next = input.new_password;
+    if (typeof current !== "string" || typeof next !== "string" || next === current ||
+        next.length < 12 || new TextEncoder().encode(next).length > 72) {
+      return respond(400, { message: "Choose a different password of 12–72 bytes." });
+    }
+    const { data: operator, error: operatorError } = await service.from("ukm_operators")
+      .select("id,login,credential_version,password_change_required").eq("id", user.id).maybeSingle();
+    if (operatorError || !operator || !user.email) return respond(403, { message: "This operator is unavailable." });
+    if (operator.password_change_required) {
+      const verified = await verifyTemporary(operator.login, current);
+      if (!verified || verified.user.id !== user.id || verified.operator.credential_version !== operator.credential_version) {
+        return respond(400, { message: "The current password is incorrect." });
+      }
+    } else {
+      const verifier = createClient(url, secret, options);
+      const { data: verification, error: verificationError } = await verifier.auth.signInWithPassword({ email: user.email, password: current });
+      if (verificationError || verification.user?.id !== user.id) return respond(400, { message: "The current password is incorrect." });
+    }
+    const { error: updateError } = await service.auth.admin.updateUserById(user.id, { password: next });
+    if (updateError) return respond(400, { message: "Could not change the password. Try again." });
+    const { error: gateError } = await service.rpc("ukm_finish_operator_password_change", {
+      p_operator: user.id, p_version: operator.credential_version,
+    });
+    if (gateError) return respond(409, { message: "Account access changed. Sign in again before continuing." });
+    return respond(200, { password_changed: true });
+  }
+
+  if (input.action === "reset_operator_password") {
+    if (profile.role !== "manager") return respond(403, { message: "Manager access is required." });
+    if (typeof input.operator_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.operator_id)) {
+      return respond(400, { message: "Select a registered operator." });
+    }
+    const { data: operator, error } = await service.from("ukm_operators").select("id,login").eq("id", input.operator_id).maybeSingle();
+    if (error || !operator) return respond(404, { message: "This operator is unavailable." });
+    const { data: targetProfile, error: targetError } = await service.from("profiles")
+      .select("full_name,role").eq("id", operator.id).maybeSingle();
+    const { data: account, error: accountError } = await service.auth.admin.getUserById(operator.id);
+    if (targetError || targetProfile?.role !== "operator" || !targetProfile.full_name || accountError || !account.user) {
+      return respond(404, { message: "This operator is unavailable." });
+    }
+    const password = initialPassword(targetProfile.full_name, operator.login);
+    const { error: gateError } = await service.rpc("ukm_begin_operator_password_reset", { p_operator: operator.id });
+    if (gateError) return respond(400, { message: "Could not prepare the operator password reset." });
+    const { error: resetError } = await service.auth.admin.updateUserById(operator.id, {
+      password: strongPassword(),
+      app_metadata: { ...account.user.app_metadata, ukm_staff_provisioning: {
+        ...account.user.app_metadata.ukm_staff_provisioning,
+        full_name: targetProfile.full_name, phone: operator.login, password_change_required: true,
+      } },
+    });
+    if (resetError) return respond(400, { message: "Could not reset operator credentials. Try again." });
+    return respond(200, { operator_id: operator.id, login: operator.login, password, password_change_required: true });
+  }
+
+  const role = input.role, operator = role === "operator";
+  if ((operator && profile.role !== "manager") || (!operator && profile.role !== "admin")) {
+    return respond(403, { message: operator ? "Manager access is required." : "Administrator access is required." });
+  }
   const name = typeof input.name === "string" ? input.name.trim() : "";
-  const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
-  const phone = typeof input.phone === "string" ? input.phone.trim() : "";
-  if ((role !== "admin" && role !== "manager") || !name || name.length > 120 ||
-      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254 ||
-      typeof password !== "string" || password.length < 12 || new TextEncoder().encode(password).length > 72 ||
-      phone.length > 40) {
-    return respond(400, { message: "Enter a valid name, email, role and password of 12–72 characters." });
+  const rawPhone = typeof input.phone === "string" ? input.phone.trim() : "";
+  const phone = operator ? rawPhone.replace(/[^0-9]/g, "") : rawPhone;
+  const password = operator ? strongPassword() : input.password;
+  const details = typeof input.details === "string" ? input.details.trim() : "";
+  const email = operator ? `${phone}@operators.kmms.invalid` : typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+  if ((role !== "admin" && role !== "manager" && role !== "operator") || !name || name.length > 120 ||
+      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254 || typeof password !== "string" ||
+      password.length < 12 || new TextEncoder().encode(password).length > 72 || phone.length > 40 ||
+      (operator && !/^[0-9]{10,15}$/.test(phone)) || details.length > 1000) {
+    return respond(400, { message: operator ? "Enter an operator name, a valid 10–15 digit mobile number and concise details." : "Enter a valid name, email, role and password of 12–72 characters." });
   }
-
+  if (operator) {
+    const { data: duplicate, error } = await service.from("ukm_operators").select("id").or(`phone.eq.${phone},login.eq.${phone}`).limit(1);
+    if (error) return respond(503, { message: "Operator provisioning is unavailable. Check the database migration." });
+    if (duplicate?.length) return respond(409, { message: "An operator account already uses this mobile number." });
+  }
   const { data: account, error: creationError } = await service.auth.admin.createUser({
-    email, password, email_confirm: false,
-    app_metadata: { ukm_staff_provisioning: { full_name: name, role, phone } },
+    email, password, email_confirm: operator,
+    app_metadata: { ukm_staff_provisioning: { full_name: name, role, phone, details, password_change_required: operator } },
   });
-  if (creationError?.code === "email_exists" || creationError?.code === "user_already_exists") {
-    return respond(409, { message: "A staff account already uses this email address." });
-  }
-  if (creationError || !account.user) {
-    return respond(400, { message: "Could not create the staff account. Check the password and try again." });
-  }
-  const { error: verificationError } = await service.auth.resend({
-    type: "signup", email,
-  });
+  if (creationError?.code === "email_exists" || creationError?.code === "user_already_exists") return respond(409, { message: "A staff account already uses this email address." });
+  if (creationError || !account.user) return respond(400, { message: "Could not create the staff account. Check the password and try again." });
+  if (operator) return respond(201, { operator_id: account.user.id, login: phone, phone, password: initialPassword(name, phone), password_change_required: true });
+  const { error: verificationError } = await service.auth.resend({ type: "signup", email });
   return respond(201, { verification_requested: !verificationError });
 });

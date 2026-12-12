@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth.dart';
@@ -11,7 +13,14 @@ final repositoryProvider = Provider<MillData>(
   (ref) => ref.watch(millDataProvider)!,
 );
 
-enum Dataset { machines, schedule, jobs, production, notifications }
+enum Dataset { machines, schedule, jobs, production, notifications, operators }
+
+final operatorOperationsProvider = Provider<OperatorOperations?>((ref) {
+  final repository = ref.watch(millDataProvider);
+  return repository is OperatorOperations
+      ? repository as OperatorOperations
+      : null;
+});
 
 final operationsProvider = Provider<StaffOperations?>((ref) {
   final repository = ref.watch(millDataProvider);
@@ -102,6 +111,59 @@ abstract interface class StaffOperations {
   Future<RowData> inbox();
   Future<void> markRead({int? id, int? through});
   Future<List<RowData>> scheduleUpdates();
+}
+
+abstract interface class OperatorOperations {
+  Future<void> saveOwnOperator({
+    required String name,
+    String details = '',
+    Uint8List? photo,
+  });
+  Future<RowData> operatorWorkspace({DateTime? date, Shift? shift});
+  Future<RowData> createOperator({
+    required String name,
+    required String phone,
+    String details = '',
+    Uint8List? photo,
+  });
+  Future<void> saveOperator({
+    required RowData operator,
+    required String name,
+    required String phone,
+    String details = '',
+    required bool enabled,
+    Uint8List? photo,
+  });
+  Future<RowData> resetOperatorPassword(String operatorId);
+  Future<void> assignOperator({
+    required String operatorId,
+    required int machineId,
+    required String programId,
+    required DateTime date,
+    required Shift shift,
+    String? assignmentId,
+  });
+  Future<void> endOperatorAssignment(String assignmentId);
+  Future<void> saveRoll({
+    required String assignmentId,
+    RowData? existing,
+    required int weightGrams,
+  });
+  Future<void> submitRolls(String assignmentId);
+  Future<void> reviewRolls({
+    required String submissionId,
+    required bool approve,
+    String message = '',
+  });
+  Future<void> editApproval({
+    required RowData submission,
+    required List<RowData> rolls,
+    required String reason,
+  });
+  Future<void> cancelApproval({
+    required RowData submission,
+    required String reason,
+  });
 }
 
 abstract interface class MillData {

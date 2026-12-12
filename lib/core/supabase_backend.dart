@@ -189,7 +189,7 @@ Future<T> _cloud<T>(Future<T> Function() run) async {
   }
 }
 
-class SupabaseMill implements MillData, StaffOperations {
+class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
   SupabaseMill(
     this.client, {
     required bool recoveryPending,
@@ -223,6 +223,7 @@ class SupabaseMill implements MillData, StaffOperations {
   int _revision = 0;
   Timer? _revisionBatch;
   final _pendingChanges = <Dataset>{};
+  final _photoUrls = <String, ({String url, DateTime expires})>{};
 
   @override
   Stream<int> updates(Dataset dataset) => _changes.stream
@@ -272,9 +273,15 @@ class SupabaseMill implements MillData, StaffOperations {
       case 'schedules':
         _changed([Dataset.schedule]);
       case 'production_entries' || 'jobs' || 'ukm_program_completions':
-        _changed([Dataset.jobs, Dataset.production]);
+        _changed([Dataset.jobs, Dataset.production, Dataset.operators]);
       case 'job_programs' || 'parties' || 'specifications':
-        _changed([Dataset.jobs, Dataset.production]);
+        _changed([Dataset.jobs, Dataset.production, Dataset.operators]);
+      case 'ukm_operators' ||
+          'ukm_operator_assignments' ||
+          'ukm_operator_rolls' ||
+          'ukm_roll_submissions' ||
+          'ukm_operator_reviews':
+        _changed([Dataset.operators]);
       case 'ukm_events' || 'ukm_event_reads':
         _changed([Dataset.notifications]);
     }
@@ -298,6 +305,11 @@ class SupabaseMill implements MillData, StaffOperations {
       'specifications',
       'ukm_events',
       'ukm_event_reads',
+      'ukm_operators',
+      'ukm_operator_assignments',
+      'ukm_operator_rolls',
+      'ukm_roll_submissions',
+      'ukm_operator_reviews',
     ]) {
       channel.onPostgresChanges(
         event: PostgresChangeEvent.all,
@@ -671,6 +683,270 @@ class SupabaseMill implements MillData, StaffOperations {
             'p_party': partyId,
           })
           as RowData;
+
+  @override
+  Future<RowData> operatorWorkspace({DateTime? date, Shift? shift}) async {
+    final workspace = Map<String, dynamic>.from(
+      await _rpc('ukm_operator_workspace', {
+            'p_date': date == null ? null : isoDate(date),
+            'p_shift': shift?.name,
+          })
+          as RowData,
+    );
+    workspace['operators'] = await Future.wait([
+      for (final operator in rows(workspace['operators']))
+        () async {
+          final path = operator['photo_path'] as String?;
+          if (path == null || path.isEmpty) return operator;
+          try {
+            var cached = _photoUrls[path];
+            if (cached == null || cached.expires.isBefore(DateTime.now())) {
+              cached = (
+                url: await client.storage
+                    .from('operator-photos')
+                    .createSignedUrl(path, 3600),
+                expires: DateTime.now().add(const Duration(minutes: 55)),
+              );
+              _photoUrls[path] = cached;
+            }
+            return {...operator, 'photo_url': cached.url};
+          } catch (_) {
+            // A missing optional image must not hide assignments or production.
+            return operator;
+          }
+        }(),
+    ]);
+    return workspace;
+  }
+
+  Future<String> _uploadOperatorPhoto(String id, Uint8List bytes) => _cloud(
+    () async {
+      final png =
+          bytes.length >= 8 &&
+          listEquals(bytes.take(8).toList(), [137, 80, 78, 71, 13, 10, 26, 10]);
+      final jpeg =
+          bytes.length >= 3 &&
+          bytes[0] == 255 &&
+          bytes[1] == 216 &&
+          bytes[2] == 255;
+      if (bytes.length > 2 * 1024 * 1024 || (!png && !jpeg)) {
+        throw const MillError('Choose a PNG or JPEG photo up to 2 MB.');
+      }
+      final path =
+          '$id/${DateTime.now().microsecondsSinceEpoch}.${png ? 'png' : 'jpg'}';
+      await client.storage
+          .from('operator-photos')
+          .uploadBinary(
+            path,
+            bytes,
+            fileOptions: FileOptions(
+              contentType: png ? 'image/png' : 'image/jpeg',
+            ),
+          );
+      return path;
+    },
+  );
+
+  @override
+  Future<void> saveOwnOperator({
+    required String name,
+    String details = '',
+    Uint8List? photo,
+  }) async {
+    final profile = await auth.profile();
+    final path = photo == null
+        ? profile['photo_path']
+        : await _uploadOperatorPhoto(profile['id'] as String, photo);
+    await _rpc('ukm_edit_own_operator', {
+      'p_name': name.trim(),
+      'p_details': details.trim(),
+      'p_photo': path,
+    });
+    await auth._readStaff();
+    auth._stateChanges.add(AuthFlow.profileUpdated);
+    _changed([Dataset.operators]);
+  }
+
+  @override
+  Future<void> editApproval({
+    required RowData submission,
+    required List<RowData> rolls,
+    required String reason,
+  }) => _mutate(
+    'ukm_edit_roll_approval',
+    {
+      'p_submission': submission['id'],
+      'p_version': submission['version'],
+      'p_rolls': [
+        for (final roll in rolls)
+          {'id': roll['id'], 'weight_kg': roll['weight_kg']},
+      ],
+      'p_reason': reason.trim(),
+    },
+    [Dataset.operators, Dataset.production, Dataset.jobs],
+  );
+
+  @override
+  Future<void> cancelApproval({
+    required RowData submission,
+    required String reason,
+  }) => _mutate(
+    'ukm_cancel_roll_approval',
+    {
+      'p_submission': submission['id'],
+      'p_version': submission['version'],
+      'p_reason': reason.trim(),
+    },
+    [Dataset.operators, Dataset.production, Dataset.jobs],
+  );
+
+  Future<RowData> _operatorAccount(RowData body) => _cloud(() async {
+    final token = client.auth.currentSession?.accessToken;
+    if (token == null) throw const MillError('Sign in again.');
+    final result = await client.functions.invoke(
+      'ukm-create-account',
+      headers: {'Authorization': 'Bearer $token'},
+      body: body,
+    );
+    if (result.data is! RowData) {
+      throw const MillError('Operator account details are unavailable.');
+    }
+    return Map<String, dynamic>.from(result.data as RowData);
+  });
+
+  @override
+  Future<RowData> createOperator({
+    required String name,
+    required String phone,
+    String details = '',
+    Uint8List? photo,
+  }) async {
+    final result = await _operatorAccount({
+      'role': StaffRole.operator.name,
+      'name': name.trim(),
+      'phone': operatorLogin(phone),
+      'details': details.trim(),
+    });
+    if (photo != null) {
+      try {
+        final path = await _uploadOperatorPhoto(
+          result['operator_id'] as String,
+          photo,
+        );
+        await _rpc('ukm_save_operator', {
+          'p_operator': result['operator_id'],
+          'p_name': name.trim(),
+          'p_phone': operatorLogin(phone),
+          'p_details': details.trim(),
+          'p_enabled': true,
+          'p_photo': path,
+        });
+      } catch (_) {
+        result['photo_warning'] =
+            'Account created. Edit the operator to retry saving the photo.';
+      }
+    }
+    _changed([Dataset.operators]);
+    return result;
+  }
+
+  @override
+  Future<void> saveOperator({
+    required RowData operator,
+    required String name,
+    required String phone,
+    String details = '',
+    required bool enabled,
+    Uint8List? photo,
+  }) async {
+    final path = photo == null
+        ? operator['photo_path']
+        : await _uploadOperatorPhoto(operator['id'] as String, photo);
+    await _mutate(
+      'ukm_save_operator',
+      {
+        'p_operator': operator['id'],
+        'p_name': name.trim(),
+        'p_phone': operatorLogin(phone),
+        'p_details': details.trim(),
+        'p_enabled': enabled,
+        'p_photo': path,
+      },
+      [Dataset.operators],
+    );
+  }
+
+  @override
+  Future<RowData> resetOperatorPassword(String operatorId) => _operatorAccount({
+    'action': 'reset_operator_password',
+    'operator_id': operatorId,
+  });
+
+  @override
+  Future<void> assignOperator({
+    required String operatorId,
+    required int machineId,
+    required String programId,
+    required DateTime date,
+    required Shift shift,
+    String? assignmentId,
+  }) => _mutate(
+    'ukm_assign_operator',
+    {
+      'p_operator': operatorId,
+      'p_machine': machineId,
+      'p_program': programId,
+      'p_date': isoDate(date),
+      'p_shift': shift.name,
+      'p_assignment': assignmentId,
+    },
+    [Dataset.operators],
+  );
+
+  @override
+  Future<void> endOperatorAssignment(String assignmentId) => _mutate(
+    'ukm_end_operator_assignment',
+    {'p_assignment': assignmentId},
+    [Dataset.operators],
+  );
+
+  @override
+  Future<void> saveRoll({
+    required String assignmentId,
+    RowData? existing,
+    required int weightGrams,
+  }) => _mutate(
+    'ukm_save_roll',
+    {
+      'p_assignment': assignmentId,
+      'p_roll': existing?['id'],
+      'p_weight': kg(weightGrams),
+      'p_version': existing?['updated_at'],
+    },
+    [Dataset.operators],
+  );
+
+  @override
+  Future<void> submitRolls(String assignmentId) => _mutate(
+    'ukm_submit_rolls',
+    {'p_assignment': assignmentId},
+    [Dataset.operators],
+  );
+
+  @override
+  Future<void> reviewRolls({
+    required String submissionId,
+    required bool approve,
+    String message = '',
+  }) => _mutate(
+    'ukm_review_rolls',
+    {
+      'p_submission': submissionId,
+      'p_approve': approve,
+      'p_message': message.trim(),
+    },
+    [Dataset.operators, Dataset.production, Dataset.jobs],
+  );
 }
 
 class SupabaseMillAuth implements MillAuth {
@@ -724,26 +1000,57 @@ class SupabaseMillAuth implements MillAuth {
   });
 
   @override
-  Future<Staff> signIn(String email, String password, {StaffRole? role}) =>
-      _cloud(() async {
-        await client.auth
-            .signInWithPassword(
-              email: normalizedEmail(email),
-              password: password,
+  Future<Staff> signIn(
+    String email,
+    String password, {
+    StaffRole? role,
+  }) => _cloud(() async {
+    var temporarySession = false;
+    if (role == StaffRole.operator) {
+      try {
+        final result = await client.functions
+            .invoke(
+              'ukm-create-account',
+              body: {
+                'action': 'operator_temporary_login',
+                'login': operatorLogin(email),
+                'password': password,
+              },
             )
             .timeout(_authTimeout);
-        final staff = await _readStaff();
-        if (staff == null) {
-          throw const MillError(
-            'Ask an administrator to enable your staff profile.',
-          );
+        final refreshToken = result.data is RowData
+            ? result.data['refresh_token']
+            : null;
+        if (refreshToken is String) {
+          await client.auth.setSession(refreshToken);
+          temporarySession = true;
         }
-        if (role != null && staff.role != role) {
-          await signOut();
-          throw MillError('Use ${staff.role.label} Login for this account.');
-        }
-        return staff;
-      });
+      } on FunctionException {
+        // Established accounts continue through the existing Auth password flow.
+      }
+    }
+    if (!temporarySession) {
+      await client.auth
+          .signInWithPassword(
+            email: role == StaffRole.operator
+                ? operatorEmail(email)
+                : normalizedEmail(email),
+            password: password,
+          )
+          .timeout(_authTimeout);
+    }
+    final staff = await _readStaff();
+    if (staff == null) {
+      throw const MillError(
+        'Ask an administrator to enable your staff profile.',
+      );
+    }
+    if (role != null && staff.role != role) {
+      await signOut();
+      throw MillError('Use ${staff.role.label} Login for this account.');
+    }
+    return staff;
+  });
 
   @override
   Future<void> signOut() => _cloud(() async {
@@ -757,6 +1064,19 @@ class SupabaseMillAuth implements MillAuth {
     final row = await client.rpc('ukm_profile');
     if (row is! RowData) {
       throw const MillError('Your staff profile is unavailable.');
+    }
+    final path = row['photo_path'] as String?;
+    if (path != null && path.isNotEmpty) {
+      try {
+        return {
+          ...row,
+          'photo_url': await client.storage
+              .from('operator-photos')
+              .createSignedUrl(path, 3600),
+        };
+      } catch (_) {
+        // The optional photo must not prevent account access.
+      }
     }
     return row;
   });
@@ -782,19 +1102,42 @@ class SupabaseMillAuth implements MillAuth {
       });
 
   @override
-  Future<void> changePassword(String currentPassword, String newPassword) =>
-      _cloud(() async {
-        if (newPassword.length < 12) {
-          throw const MillError('Use at least 12 characters.');
-        }
-        final email = client.auth.currentUser?.email;
-        if (email == null) throw const MillError('Sign in again.');
-        await client.auth.signInWithPassword(
-          email: email,
-          password: currentPassword,
-        );
-        await client.auth.updateUser(UserAttributes(password: newPassword));
-      });
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) => _cloud(() async {
+    if (newPassword.length < 12) {
+      throw const MillError('Use at least 12 characters.');
+    }
+    final email = client.auth.currentUser?.email;
+    if (email == null) throw const MillError('Sign in again.');
+    if (currentStaff?.role == StaffRole.operator) {
+      if (utf8.encode(newPassword).length > 72 ||
+          newPassword == currentPassword) {
+        throw const MillError('Choose a different password of 12–72 bytes.');
+      }
+      final token = client.auth.currentSession?.accessToken;
+      if (token == null) throw const MillError('Sign in again.');
+      await client.functions.invoke(
+        'ukm-create-account',
+        headers: {'Authorization': 'Bearer $token'},
+        body: {
+          'action': 'change_operator_password',
+          'current_password': currentPassword,
+          'new_password': newPassword,
+        },
+      );
+      await client.auth.signInWithPassword(email: email, password: newPassword);
+      await _readStaff();
+      _stateChanges.add(AuthFlow.profileUpdated);
+      return;
+    }
+    await client.auth.signInWithPassword(
+      email: email,
+      password: currentPassword,
+    );
+    await client.auth.updateUser(UserAttributes(password: newPassword));
+  });
 
   @override
   Future<bool> addAccount(
@@ -802,6 +1145,9 @@ class SupabaseMillAuth implements MillAuth {
     AccountSetup account, {
     String phone = '',
   }) => _cloud(() async {
+    if (role == StaffRole.operator) {
+      throw const MillError('Create operators through Operator Management.');
+    }
     final token = client.auth.currentSession?.accessToken;
     if (token == null) throw const MillError('Sign in again.');
     final result = await client.functions.invoke(

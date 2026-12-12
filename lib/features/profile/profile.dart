@@ -212,8 +212,10 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
       style: Theme.of(context).textTheme.titleMedium,
     ),
     const Text(companyName),
-    Text('Mill ID · ${row['mill_id']}'),
-    Text('Email · ${row['email']}'),
+    if (row['role'] != StaffRole.operator.name) ...[
+      Text('Mill ID · ${row['mill_id']}'),
+      Text('Email · ${row['email']}'),
+    ],
     Text('Phone · ${cellText(row['phone'])}'),
     Text('Role · ${StaffRole.values.byName(row['role']).label}'),
   ]);
@@ -223,14 +225,15 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        OutlinedButton(
-          onPressed: () => _form('Edit profile', [
-            (label: 'Name', value: row['full_name'] as String),
-            (label: 'Email address', value: row['email'] as String),
-            (label: 'Phone number', value: row['phone'] as String),
-          ], (v) => repository.auth.editProfile(v[0], v[1], v[2])),
-          child: const Text('Edit profile'),
-        ),
+        if (row['role'] != StaffRole.operator.name)
+          OutlinedButton(
+            onPressed: () => _form('Edit profile', [
+              (label: 'Name', value: row['full_name'] as String),
+              (label: 'Email address', value: row['email'] as String),
+              (label: 'Phone number', value: row['phone'] as String),
+            ], (v) => repository.auth.editProfile(v[0], v[1], v[2])),
+            child: const Text('Edit profile'),
+          ),
         OutlinedButton(
           onPressed: () => _form(
             'Change password',
@@ -239,32 +242,39 @@ class _ProfileState extends ConsumerState<ProfileScreen> {
               (label: 'New password', value: ''),
             ],
             (v) => repository.auth.changePassword(v[0], v[1]),
-            recover: () async {
-              final profile = await repository.auth.profile();
-              final email = profile['email'];
-              if (email is! String || !validEmail(email)) {
-                throw const MillError(
-                  'Your staff account has no valid email address.',
-                );
-              }
-              await repository.auth.requestRecovery(email);
-            },
+            recover: row['role'] == StaffRole.operator.name
+                ? null
+                : () async {
+                    final profile = await repository.auth.profile();
+                    final email = profile['email'];
+                    if (email is! String || !validEmail(email)) {
+                      throw const MillError(
+                        'Your staff account has no valid email address.',
+                      );
+                    }
+                    await repository.auth.requestRecovery(email);
+                  },
           ),
           child: const Text('Change password'),
         ),
-        OutlinedButton(
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (_) => ForgotPasswordDialog(
-              auth: repository.auth,
-              initialEmail: row['email'] as String,
+        if (row['role'] != StaffRole.operator.name)
+          OutlinedButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => ForgotPasswordDialog(
+                auth: repository.auth,
+                initialEmail: row['email'] as String,
+              ),
             ),
+            child: const Text('Forgot current password'),
           ),
-          child: const Text('Forgot current password'),
-        ),
         OutlinedButton(onPressed: widget.logout, child: const Text('Logout')),
       ],
     ),
+    if (row['role'] == StaffRole.operator.name)
+      const Text(
+        'Ask your Manager to update contact details or reset a forgotten password.',
+      ),
   ]);
 
   Widget _appearance() => _block('Appearance', [

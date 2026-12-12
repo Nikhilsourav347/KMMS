@@ -11,6 +11,7 @@ import '../core/supabase_backend.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
 import '../features/authentication/authentication.dart';
+import '../features/operators/operators.dart';
 import 'dashboard.dart';
 import 'routing.dart';
 
@@ -35,7 +36,8 @@ class _MillAppState extends State<MillApp> {
           : const Duration(milliseconds: 230),
       child: _destination(context),
     ),
-    role: () => recovery ? null : staff?.role,
+    role: () =>
+        recovery || staff?.passwordChangeRequired == true ? null : staff?.role,
     page: (context, module, role) => ModulePage(
       module: module,
       role: role,
@@ -115,6 +117,10 @@ class _MillAppState extends State<MillApp> {
   }
 
   void _handleAuthFlow(AuthFlow flow) {
+    if (flow == AuthFlow.profileUpdated) {
+      refresh(() => staff = repository?.auth.currentStaff);
+      return;
+    }
     refresh(() {
       staff = null;
       recovery = false;
@@ -178,6 +184,21 @@ class _MillAppState extends State<MillApp> {
         theme: theme,
         onTheme: changeTheme,
         onSignIn: (signedIn) => refresh(() => staff = signedIn),
+      );
+    }
+    if (user.role == StaffRole.operator) {
+      if (user.passwordChangeRequired) {
+        return OperatorPasswordChangeScreen(
+          auth: auth,
+          mandatory: true,
+          onChanged: () => refresh(() => staff = auth.currentStaff),
+        );
+      }
+      return OperatorDashboard(
+        staff: user,
+        theme: theme,
+        onTheme: changeTheme,
+        logout: () => logout(context),
       );
     }
     return Dashboard(

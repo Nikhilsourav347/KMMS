@@ -199,7 +199,7 @@ Future<void> _show(
 }
 
 void main() {
-  for (final role in StaffRole.values) {
+  for (final role in const [StaffRole.admin, StaffRole.manager]) {
     testWidgets('${role.label} toggles a schedule immediately and saves it', (
       tester,
     ) async {
@@ -287,7 +287,7 @@ void main() {
       );
     });
   }
-  for (final role in StaffRole.values) {
+  for (final role in const [StaffRole.admin, StaffRole.manager]) {
     testWidgets('${role.label} can request recovery from Change password', (
       tester,
     ) async {
@@ -510,7 +510,7 @@ void main() {
       repository,
       Column(
         children: [
-          for (final role in StaffRole.values)
+          for (final role in const [StaffRole.admin, StaffRole.manager])
             Expanded(
               child: ProviderScope(
                 overrides: [millDataProvider.overrideWithValue(repository)],

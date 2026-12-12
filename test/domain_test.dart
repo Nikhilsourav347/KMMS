@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ukm/core/domain.dart';
+import 'package:ukm/core/auth.dart';
 
 void main() {
   group('Asia/Kolkata shift windows', () {
@@ -129,6 +130,11 @@ void main() {
   });
 
   test('each role receives its required module set', () {
+    expect(StaffRole.values, [
+      StaffRole.admin,
+      StaffRole.manager,
+      StaffRole.operator,
+    ]);
     expect(
       Module.values.where((m) => m.availableTo(StaffRole.manager)),
       Module.values,
@@ -138,7 +144,27 @@ void main() {
       Module.schedule,
       Module.jobs,
       Module.reports,
+      Module.operators,
       Module.profile,
     ]);
+    expect(Module.values.where((m) => m.availableTo(StaffRole.operator)), [
+      Module.profile,
+    ]);
+    expect(Module.operators.titleFor(StaffRole.admin), 'Operator Details');
+    expect(Module.operators.titleFor(StaffRole.manager), 'Operator Management');
   });
+
+  test(
+    'operator mobile login normalizes only digits without a personal email',
+    () {
+      expect(operatorLogin('+91 98765-43210'), '919876543210');
+      expect(
+        operatorEmail('+91 98765-43210'),
+        '919876543210@operators.kmms.invalid',
+      );
+      expect(validOperatorLogin('123'), isFalse);
+      expect(validOperatorLogin('9876543210'), isTrue);
+      expect(validOperatorLogin('1234567890123456'), isFalse);
+    },
+  );
 }

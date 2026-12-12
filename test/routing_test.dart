@@ -58,6 +58,21 @@ void main() {
       await admin.setNewRoutePath('/production');
       expect(admin.currentConfiguration, '/');
       admin.dispose();
+
+      final operator = MillRouter(
+        role: () => StaffRole.operator,
+        home: (_) => const SizedBox(),
+        page: (_, _, _) => const SizedBox(),
+      );
+      for (final module in Module.values.where(
+        (module) => module != Module.profile,
+      )) {
+        await operator.setNewRoutePath('/${module.name}');
+        expect(operator.currentConfiguration, '/');
+      }
+      await operator.setNewRoutePath('/profile');
+      expect(operator.currentConfiguration, '/profile');
+      operator.dispose();
     },
   );
 }

@@ -17,7 +17,7 @@ class AccountSetup {
   final String password;
 }
 
-enum AuthFlow { signedOut }
+enum AuthFlow { signedOut, profileUpdated }
 
 abstract interface class MillAuth {
   Staff? get currentStaff;
@@ -51,3 +51,14 @@ String normalizedEmail(String email) => email.trim().toLowerCase();
 
 bool validEmail(String email) =>
     RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email.trim());
+
+String operatorLogin(String phone) => phone.replaceAll(RegExp(r'[^0-9]'), '');
+
+bool validOperatorLogin(String phone) =>
+    RegExp(r'^[0-9]{10,15}$').hasMatch(operatorLogin(phone));
+
+String operatorEmail(String phone) =>
+    '${operatorLogin(phone)}@operators.kmms.invalid';
+
+String initialOperatorPassword(String name, String phone) =>
+    '${name.replaceAll(RegExp(r'\s'), '')}${operatorLogin(phone).substring(0, 5)}';

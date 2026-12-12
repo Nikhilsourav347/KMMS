@@ -10,6 +10,7 @@ import '../features/notifications/notifications.dart';
 import '../features/production_entry/production.dart';
 import '../features/program_schedule/schedule.dart';
 import '../features/reports/reports.dart';
+import '../features/operators/operators.dart';
 
 extension on Module {
   IconData get icon => switch (this) {
@@ -18,6 +19,7 @@ extension on Module {
     Module.jobs => Icons.assignment_outlined,
     Module.production => Icons.inventory_2_outlined,
     Module.reports => Icons.bar_chart_rounded,
+    Module.operators => Icons.engineering_outlined,
     Module.profile => Icons.person_outline,
   };
   String get description => switch (this) {
@@ -26,6 +28,7 @@ extension on Module {
     Module.jobs => 'Create jobs and manage their knitting programs.',
     Module.production => 'Record shift output and check remaining quantities.',
     Module.reports => 'Review production and export company reports.',
+    Module.operators => 'Review operator assignments and roll production.',
     Module.profile => 'Manage your account and settings.',
   };
 }
@@ -427,7 +430,7 @@ class ModulePage extends StatelessWidget {
     appBar: AppBar(
       title: Text(module.titleFor(role)),
       actions: [
-        const NotificationBell(),
+        if (role != StaffRole.operator) const NotificationBell(),
         if (module != Module.profile && openProfile != null)
           IconButton(
             tooltip: 'Profile',
@@ -444,6 +447,7 @@ class ModulePage extends StatelessWidget {
         Module.jobs => JobsScreen(readOnly: role == StaffRole.admin),
         Module.production => const ProductionScreen(),
         Module.reports => const ReportsScreen(),
+        Module.operators => OperatorManagementScreen(role: role),
         Module.profile => ProfileScreen(
           logout: logout,
           mode: theme,
