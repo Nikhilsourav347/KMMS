@@ -6,6 +6,13 @@ import '../../core/repository.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 
+final _productionChoicesProvider = FutureProvider.autoDispose<List<RowData>>((
+  ref,
+) {
+  ref.watch(revisionsProvider(Dataset.jobs).select((update) => update.value));
+  return ref.watch(repositoryProvider).productionChoices();
+});
+
 class ProductionScreen extends StatelessWidget {
   const ProductionScreen({super.key});
 
@@ -41,10 +48,12 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
     with AutomaticKeepAliveClientMixin {
   DateTime? date;
   Shift? shift;
+  String? dia;
   String? jobId;
   Future<RowData>? details;
   bool busy = false;
   bool remoteChanges = false;
+  bool _confirmingFilters = false;
   @override
   bool get wantKeepAlive => true;
 
@@ -52,21 +61,22 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
     remoteChanges = false;
     _sheetKey = GlobalKey<_SheetState>();
     final id = jobId;
-    details = id == null || date == null || shift == null
+    details = id == null || dia == null || date == null || shift == null
         ? null
         : ref.read(repositoryProvider).productionSheet(id, date!, shift!);
   }
 
-  Future<bool> save(List<RowData> changes) async {
-    final approved = await confirm(
-      context,
-      'Save shift production?',
-      '${changes.length} program(s) · ${prettyDate(date!)} · ${shift!.label} shift',
-      action: 'Save',
-    );
-    if (!mounted || !approved) return false;
+  Future<void> save(List<RowData> changes) async {
+    if (busy || _confirmingFilters) return;
     setState(() => busy = true);
     try {
+      final approved = await confirm(
+        context,
+        'Save shift production?',
+        '${changes.length} program(s) · ${prettyDate(date!)} · ${shift!.label} shift',
+        action: 'Save',
+      );
+      if (!mounted || !approved) return;
       await ref
           .read(repositoryProvider)
           .saveProduction(jobId!, date!, shift!, changes);
@@ -74,26 +84,29 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
         setState(_read);
         notify(context, 'Production saved.');
       }
-      return true;
     } catch (e) {
       if (mounted) notify(context, friendlyError(e));
-      return false;
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> _changeFilters(VoidCallback change) async {
-    if (busy) return;
+    if (busy || _confirmingFilters) return;
     final sheet = _sheetKey.currentState;
     if (sheet?.changed == true) {
-      final ok = await confirm(
-        context,
-        'Discard unsaved quantities?',
-        'Changing the production selection will clear this draft.',
-        action: 'Discard',
-      );
-      if (!mounted || !ok) return;
+      _confirmingFilters = true;
+      try {
+        final ok = await confirm(
+          context,
+          'Discard unsaved quantities?',
+          'Changing the production selection will clear this draft.',
+          action: 'Discard',
+        );
+        if (!mounted || !ok) return;
+      } finally {
+        _confirmingFilters = false;
+      }
     }
     setState(() {
       change();
@@ -104,8 +117,8 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
   var _sheetKey = GlobalKey<_SheetState>();
   @override
   Widget build(BuildContext context) {
-    final ribDias = ref.watch(ribDiasProvider);
     super.build(context);
+    final ribDias = ref.watch(ribDiasProvider);
     ref.listen(
       revisionsProvider(Dataset.production).select((update) => update.value),
       (_, revision) {
@@ -117,7 +130,9 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
         }
       },
     );
-    final jobs = ref.watch(jobsProvider);
+    final choices = date != null && shift != null
+        ? ref.watch(_productionChoicesProvider)
+        : null;
     return PageBody(
       children: [
         const SectionTitle(
@@ -137,7 +152,16 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
                   DateField(
                     'Production date',
                     date,
-                    busy ? null : (value) => _changeFilters(() => date = value),
+                    busy
+                        ? null
+                        : (value) {
+                            if (date == value) return;
+                            _changeFilters(() {
+                              date = value;
+                              dia = null;
+                              jobId = null;
+                            });
+                          },
                     last: indiaToday(),
                   ),
                   SegmentedButton<Shift>(
@@ -149,28 +173,25 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
                     selected: shift == null ? {} : {shift!},
                     onSelectionChanged: date == null || busy
                         ? null
-                        : (value) => _changeFilters(() {
-                            shift = value.firstOrNull;
-                          }),
+                        : (value) {
+                            if (shift == value.firstOrNull) return;
+                            _changeFilters(() {
+                              shift = value.firstOrNull;
+                              dia = null;
+                              jobId = null;
+                            });
+                          },
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              loadView(
-                jobs,
-                (list) => SearchPicker(
-                  label: 'Select job number',
-                  value: jobId,
-                  enabled: date != null && shift != null && !busy,
-                  options: {
-                    for (final j in list)
-                      if (j['archived_at'] == null)
-                        j['id'] as String: '${j['job_number']} · ${j['party']}',
-                  },
-                  onChanged: (value) => _changeFilters(() => jobId = value),
+              if (choices != null) ...[
+                const SizedBox(height: 12),
+                loadView(
+                  choices,
+                  (jobs) => _pickers(jobs, ribDias),
+                  () => ref.invalidate(_productionChoicesProvider),
                 ),
-                () => ref.invalidate(jobsProvider),
-              ),
+              ],
             ],
           ),
         ),
@@ -184,7 +205,7 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
           ),
         if (details == null)
           const Notice(
-            'Select the production date, shift and job to load its programs.',
+            'Select the production date, shift, DIA and job to load its programs.',
             icon: Icons.inventory_2_outlined,
           )
         else
@@ -224,8 +245,10 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
               return _Sheet(
                 key: _sheetKey,
                 job: job,
-                programs: rows(result['programs']),
-                ribDias: ribDias,
+                programs: rows(
+                  result['programs'],
+                ).where((program) => cellText(program['dia']) == dia).toList(),
+                dia: dia!,
                 shift: shift!,
                 busy: busy,
                 onSave: save,
@@ -236,6 +259,67 @@ class _ProductionFormState extends ConsumerState<_ProductionForm>
       ],
     );
   }
+
+  Widget _pickers(List<RowData> choices, Set<String> ribDias) {
+    final jobsByDia = <String, Map<String, String>>{};
+    for (final job in choices) {
+      final party = related(job, 'party')?['name'];
+      final label = '${job['job_number']} · ${cellText(party)}';
+      for (final program in rows(job['programs'])) {
+        final value = cellText(program['dia']);
+        (jobsByDia[value] ??= {})[job['id'] as String] = label;
+      }
+    }
+    if (jobsByDia.isEmpty) {
+      return const Notice('No jobs have programs available for production.');
+    }
+
+    final options = jobsByDia[dia];
+    return Column(
+      spacing: 12,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InputDecorator(
+          decoration: const InputDecoration(labelText: 'DIA'),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              hint: const Text('Select DIA'),
+              value: options == null ? null : dia,
+              isExpanded: true,
+              items: [
+                for (final value in sortedDias(
+                  jobsByDia.keys,
+                  ribDias: ribDias,
+                ))
+                  DropdownMenuItem(value: value, child: Text(value)),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      if (dia == value) return;
+                      _changeFilters(() {
+                        dia = value;
+                        jobId = null;
+                      });
+                    },
+            ),
+          ),
+        ),
+        if (options != null)
+          SearchPicker(
+            label: 'Select job number',
+            value: jobId,
+            enabled: !busy,
+            options: options,
+            onChanged: (value) {
+              if (jobId != value) _changeFilters(() => jobId = value);
+            },
+          )
+        else if (dia != null)
+          const Notice('This DIA no longer has jobs available for production.'),
+      ],
+    );
+  }
 }
 
 class _Sheet extends StatefulWidget {
@@ -243,7 +327,7 @@ class _Sheet extends StatefulWidget {
     super.key,
     required this.job,
     required this.programs,
-    required this.ribDias,
+    required this.dia,
     required this.shift,
     required this.busy,
     required this.onSave,
@@ -251,10 +335,10 @@ class _Sheet extends StatefulWidget {
   });
   final RowData job;
   final List<RowData> programs;
-  final Set<String> ribDias;
+  final String dia;
   final Shift shift;
   final bool busy;
-  final Future<bool> Function(List<RowData>) onSave;
+  final Future<void> Function(List<RowData>) onSave;
   final VoidCallback refresh;
   @override
   State<_Sheet> createState() => _SheetState();
@@ -349,43 +433,37 @@ class _SheetState extends State<_Sheet> {
         ),
         const SizedBox(height: 14),
         if (widget.programs.isEmpty)
-          const Notice('This job has no programs to record.')
+          const Notice('This job has no programs for the selected DIA.')
         else ...[
-          for (final dia in sortedDias(
-            widget.programs.map((p) => cellText(p['dia'])),
-            ribDias: widget.ribDias,
-          ))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'DIA $dia',
-                      style: Theme.of(context).textTheme.titleLarge,
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'DIA ${widget.dia}',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  for (final p in widget.programs) ...[
+                    const Divider(height: 26),
+                    _ProductionLine(
+                      program: p,
+                      field: fields[p['id']]!,
+                      shift: widget.shift,
+                      enabled: !widget.busy,
                     ),
-                    for (final p in widget.programs.where(
-                      (p) => cellText(p['dia']) == dia,
-                    )) ...[
-                      const Divider(height: 26),
-                      _ProductionLine(
-                        program: p,
-                        field: fields[p['id']]!,
-                        shift: widget.shift,
-                        enabled: !widget.busy,
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
             ),
+          ),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
               onPressed: widget.busy ? null : apply,
               icon: const Icon(Icons.save_outlined),
-              label: Text(widget.busy ? 'Saving…' : 'Confirm production'),
+              label: Text(widget.busy ? 'Saving…' : 'Save Production'),
             ),
           ),
         ],
@@ -424,16 +502,17 @@ class _ProductionLine extends StatelessWidget {
           valueListenable: field,
           builder: (context, value, _) {
             final current = parseGrams(value.text) ?? 0;
-            final balance = ordered - previous - current;
+            final cumulative = previous + current;
+            final balance = ordered - cumulative;
             return Table(
               children: [
                 TableRow(
                   children: [
                     for (final title in [
-                      'DIA',
                       'Ordered',
                       'Previous',
                       '${shift.label} shift',
+                      'Cumulative',
                       'Balance',
                     ])
                       Padding(
@@ -447,10 +526,10 @@ class _ProductionLine extends StatelessWidget {
                 ),
                 TableRow(
                   children: [
-                    Text('${program['dia']}'),
                     Text(kg(ordered)),
                     Text(kg(previous)),
                     Text(kg(current)),
+                    Text(kg(cumulative)),
                     Text(
                       kg(balance),
                       style: TextStyle(color: balance < 0 ? stoppedRed : null),

@@ -136,6 +136,7 @@ abstract interface class MillData {
   });
   Future<List<RowData>> jobs();
   Future<List<RowData>> programs(String jobId);
+  Future<List<RowData>> productionChoices();
   Future<RowData> productionSheet(String jobId, DateTime date, Shift shift);
   Future<void> saveProduction(
     String jobId,

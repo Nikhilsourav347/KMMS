@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ukm/core/domain.dart';
 import 'package:ukm/core/auth.dart';
 import 'package:ukm/core/repository.dart';
-import 'package:ukm/core/widgets.dart';
 import 'package:ukm/features/machine_status/machines.dart';
 import 'package:ukm/features/notifications/notifications.dart';
 import 'package:ukm/features/profile/profile.dart';
@@ -127,6 +126,8 @@ class _MachineData implements MillData {
 class _BookingData extends _MachineData implements StaffOperations {
   _BookingData(super.role) : super(machines: 1);
   RowData? booking;
+  Completer<List<RowData>>? nextBookingRead;
+  Completer<void>? nextBookingWrite;
   final writesWithVersions = <(String?, bool)>[];
   final scheduleEvents = StreamController<int>.broadcast();
 
@@ -136,9 +137,11 @@ class _BookingData extends _MachineData implements StaffOperations {
       : super.updates(dataset);
 
   @override
-  Future<List<RowData>> bookings(DateTime first, DateTime last) async => [
-    ?booking,
-  ];
+  Future<List<RowData>> bookings(DateTime first, DateTime last) async {
+    final read = nextBookingRead;
+    nextBookingRead = null;
+    return read == null ? [?booking] : read.future;
+  }
 
   @override
   Future<void> saveBooking(
@@ -150,6 +153,7 @@ class _BookingData extends _MachineData implements StaffOperations {
     bool cancel = false,
   }) async {
     writesWithVersions.add((existing?['updated_at'] as String?, cancel));
+    await nextBookingWrite?.future;
     booking = cancel
         ? null
         : {
@@ -187,7 +191,7 @@ Future<void> _show(
 
 void main() {
   for (final role in StaffRole.values) {
-    testWidgets('${role.label} schedules and cancels a date using Yes or No', (
+    testWidgets('${role.label} toggles a schedule immediately and saves it', (
       tester,
     ) async {
       final store = _BookingData(role);
@@ -196,28 +200,41 @@ void main() {
       await _show(tester, store, ScheduleScreen(role: role));
       final today = indiaToday();
       final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
-      final schedule = find.text(
-        'Do you want to schedule this machine for the selected date?',
+      Finder background(Color color) => find.ancestor(
+        of: cell,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Container &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).color == color,
+        ),
       );
-      final cancel = find.text('Do you want to cancel this schedule?');
-
+      Color? foreground() =>
+          tester.widget<TextButton>(cell).style!.foregroundColor!.resolve({});
+      expect(background(const Color(0xFFEAF1FC)), findsOneWidget);
+      expect(foreground(), const Color(0xFF3568A8));
+      final write = store.nextBookingWrite = Completer<void>();
+      final press = tester.widget<TextButton>(cell).onPressed!;
       await tester.tap(cell);
-      await tester.pumpAndSettle();
-      expect(schedule, findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
-      expect(find.byType(DateField), findsNothing);
-      await tester.tap(find.text('No'));
-      await tester.pumpAndSettle();
-      expect(store.writesWithVersions, isEmpty);
+      press();
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(store.writesWithVersions, [(null, false)]);
+      expect(tester.widget<TextButton>(cell).onPressed, isNull);
       expect(
-        find.descendant(of: cell, matching: find.text('Available')),
+        find.descendant(of: cell, matching: find.text('Scheduled')),
         findsOneWidget,
       );
-
-      await tester.tap(cell);
+      final stale = store.nextBookingRead = Completer<List<RowData>>();
+      store.scheduleEvents.add(1);
+      await tester.pump();
+      write.complete();
+      store.nextBookingWrite = null;
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Yes'));
+      stale.complete([]);
       await tester.pumpAndSettle();
+      expect(background(const Color(0xFFDCFCE7)), findsOneWidget);
+      expect(foreground(), const Color(0xFF15803D));
       expect(store.booking?['start_date'], isoDate(today));
       expect(store.booking?['end_date'], isoDate(today));
       expect(store.booking?['remarks'], '');
@@ -226,14 +243,17 @@ void main() {
         findsOneWidget,
       );
 
+      final failed = store.nextBookingWrite = Completer<void>();
       await tester.tap(cell);
+      await tester.pump();
+      expect(
+        find.descendant(of: cell, matching: find.text('Available')),
+        findsOneWidget,
+      );
+      failed.completeError(const MillError('Could not save the booking.'));
+      store.nextBookingWrite = null;
       await tester.pumpAndSettle();
-      expect(cancel, findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
-      expect(find.byType(DateField), findsNothing);
-      await tester.tap(find.text('No'));
-      await tester.pumpAndSettle();
-      expect(store.writesWithVersions, [(null, false)]);
+      expect(find.text('Could not save the booking.'), findsOneWidget);
       expect(
         find.descendant(of: cell, matching: find.text('Scheduled')),
         findsOneWidget,
@@ -241,11 +261,13 @@ void main() {
 
       await tester.tap(cell);
       await tester.pumpAndSettle();
-      expect(cancel, findsOneWidget);
-      await tester.tap(find.text('Yes'));
-      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
       expect(store.booking, isNull);
-      expect(store.writesWithVersions, [(null, false), ('version-1', true)]);
+      expect(store.writesWithVersions, [
+        (null, false),
+        ('version-1', true),
+        ('version-1', true),
+      ]);
       expect(
         find.descendant(of: cell, matching: find.text('Available')),
         findsOneWidget,
@@ -504,61 +526,51 @@ void main() {
   });
 
   testWidgets(
-    'manager can confirm or cancel a calendar booking with separate dialogs',
+    'calendar drops past days at IST midnight and on lifecycle resume',
     (tester) async {
-      final repository = _MachineData(StaffRole.manager, machines: 1);
+      final repository = _BookingData(StaffRole.manager);
+      addTearDown(repository.scheduleEvents.close);
+      var instant = DateTime.utc(2026, 11, 30, 18, 29, 58);
+      repository.booking = {
+        'id': 'existing',
+        'machine_id': 1,
+        'start_date': '2026-11-29',
+        'end_date': '2026-12-04',
+        'updated_at': 'version-existing',
+      };
       await _show(
         tester,
         repository,
-        const ScheduleScreen(role: StaffRole.manager),
+        ScheduleScreen(role: StaffRole.manager, now: () => instant),
       );
-      final today = indiaToday();
-      final cell = find.byKey(ValueKey('schedule-1-${isoDate(today)}'));
-      expect(find.text('Machine / DIA'), findsOneWidget);
-      expect(find.text('DIA 26'), findsOneWidget);
+      Finder day(String iso) => find.byKey(ValueKey('schedule-date-$iso'));
+      expect(day('2026-11-29'), findsNothing);
+      expect(day('2026-11-30').hitTestable(), findsOneWidget);
+      final first = tester.getTopLeft(day('2026-11-30'));
+      instant = instant.add(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(day('2026-11-30'), findsNothing);
+      expect(tester.getTopLeft(day('2026-12-01')), first);
       expect(
-        find.descendant(of: cell, matching: find.text('Available')),
+        find.descendant(
+          of: find.byKey(const ValueKey('schedule-1-2026-12-01')),
+          matching: find.text('Scheduled'),
+        ),
         findsOneWidget,
       );
-
-      await tester.tap(cell);
+      expect(repository.writesWithVersions, isEmpty);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      instant = instant.add(const Duration(days: 1));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('No'));
+      expect(day('2026-12-01'), findsNothing);
+      expect(tester.getTopLeft(day('2026-12-02')), first);
+      instant = instant.add(const Duration(days: 1));
+      repository.scheduleEvents.add(2);
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: cell, matching: find.text('Available')),
-        findsOneWidget,
-      );
-
-      await tester.tap(cell);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Yes'));
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: cell, matching: find.text('Scheduled')),
-        findsOneWidget,
-      );
-
-      await tester.tap(cell);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Yes'));
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: cell, matching: find.text('Available')),
-        findsOneWidget,
-      );
-
-      await tester.tap(find.byTooltip('Next month'));
-      await tester.pumpAndSettle();
-      final next = DateTime(today.year, today.month + 1);
-      expect(
-        find.byKey(ValueKey('schedule-date-${isoDate(next)}')),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Today'));
-      await tester.pumpAndSettle();
-      expect(cell.hitTestable(), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      expect(day('2026-12-02'), findsNothing);
+      expect(tester.getTopLeft(day('2026-12-03')), first);
     },
   );
 
@@ -580,7 +592,7 @@ void main() {
     final initialDatePosition = tester.getTopLeft(header);
     expect(header.hitTestable(), findsOneWidget);
     expect(
-      find.byKey(ValueKey('schedule-date-${isoDate(yesterday)}')).hitTestable(),
+      find.byKey(ValueKey('schedule-date-${isoDate(yesterday)}')),
       findsNothing,
     );
     await tester.drag(header, const Offset(-150, 0));
@@ -590,17 +602,26 @@ void main() {
     await tester.tap(find.text('Today'));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(header), initialDatePosition);
-    await tester.tap(find.byTooltip('Previous month'));
+    final previous = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Previous month',
+    );
+    expect(tester.widget<IconButton>(previous).onPressed, isNull);
+    await tester.tap(find.byTooltip('Next month'));
     await tester.pumpAndSettle();
     expect(
       find.byKey(
         ValueKey(
-          'schedule-date-${isoDate(DateTime(today.year, today.month - 1))}',
+          'schedule-date-${isoDate(DateTime(today.year, today.month + 1))}',
         ),
       ),
       findsOneWidget,
     );
-    expect(header, findsNothing);
+    expect(header.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(header), initialDatePosition);
+    await tester.tap(previous);
+    await tester.pumpAndSettle();
+    expect(header.hitTestable(), findsOneWidget);
+    expect(tester.widget<IconButton>(previous).onPressed, isNull);
   });
 
   testWidgets(

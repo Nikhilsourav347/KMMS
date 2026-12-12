@@ -560,6 +560,19 @@ class SupabaseMill implements MillData, StaffOperations {
   );
 
   @override
+  Future<List<RowData>> productionChoices() => _pages(
+    (start, end) => client
+        .from('jobs')
+        .select(
+          'id,job_number,party:parties(name),programs:job_programs!inner(dia)',
+        )
+        .isFilter('archived_at', null)
+        .order('job_date', ascending: false)
+        .order('id')
+        .range(start, end),
+  );
+
+  @override
   Future<RowData> productionSheet(
     String jobId,
     DateTime date,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -8,43 +10,63 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../notifications/notifications.dart';
 
-DateTime _calendarEnd(DateTime month) {
-  final today = indiaToday();
-  final current = month.year == today.year && month.month == today.month;
-  // Keep following dates visible when today is near the end of the month.
-  return DateTime(month.year, month.month + 1, current ? 31 : 0);
-}
+typedef _CalendarRange = ({DateTime today, DateTime first, DateTime last});
+typedef _CalendarData = ({
+  List<MachineScheduleRow> machines,
+  List<RowData>? bookings,
+  List<RowData> todayBookings,
+});
 
 final _monthProvider = FutureProvider.autoDispose
-    .family<(List<MachineScheduleRow>, List<RowData>?), DateTime>((ref, month) {
+    .family<_CalendarData, _CalendarRange>((ref, range) async {
       ref.watch(
         revisionsProvider(Dataset.schedule).select((update) => update.value),
       );
       final repository = ref.watch(repositoryProvider);
       final operations = ref.watch(operationsProvider);
-      final end = _calendarEnd(month);
+      final (:today, :first, :last) = range;
+      final futureMonth = first != today;
       if (operations == null) {
-        return repository
-            .machineSchedule(month, end)
-            .then(
-              (rows) => (
-                [...rows]
-                  ..sort((a, b) => compareMachineDias(a.machine, b.machine)),
-                null,
+        final (monthRows, todayRows) = await (
+          repository.machineSchedule(first, last),
+          futureMonth
+              ? repository.machineSchedule(today, today)
+              : Future.value(<MachineScheduleRow>[]),
+        ).wait;
+        final todayKey = isoDate(today);
+        final bookedToday = {
+          for (final row in todayRows)
+            if (row.bookedDates.contains(todayKey)) row.machine['id'],
+        };
+        return (
+          machines: [
+            for (final row in monthRows)
+              (
+                machine: row.machine,
+                bookedDates: {
+                  ...row.bookedDates,
+                  if (bookedToday.contains(row.machine['id'])) todayKey,
+                },
               ),
-            );
+          ]..sort((a, b) => compareMachineDias(a.machine, b.machine)),
+          bookings: null,
+          todayBookings: const <RowData>[],
+        );
       }
-      return (
+      final (machines, bookings, todayBookings) = await (
         ref.watch(registeredMachinesProvider.future),
-        operations.bookings(month, end),
-      ).wait.then(
-        (data) => (
-          <MachineScheduleRow>[
-            for (final machine in data.$1)
-              (machine: machine, bookedDates: <String>{}),
-          ],
-          data.$2,
-        ),
+        operations.bookings(first, last),
+        futureMonth
+            ? operations.bookings(today, today)
+            : Future.value(<RowData>[]),
+      ).wait;
+      return (
+        machines: [
+          for (final machine in machines)
+            (machine: machine, bookedDates: <String>{}),
+        ],
+        bookings: bookings,
+        todayBookings: todayBookings,
       );
     });
 
@@ -52,43 +74,76 @@ const _dayWidth = 112.0;
 const _rowHeight = 62.0;
 
 class ScheduleScreen extends ConsumerStatefulWidget {
-  const ScheduleScreen({super.key, required this.role});
+  const ScheduleScreen({
+    super.key,
+    required this.role,
+    this.now = DateTime.now,
+  });
   final StaffRole role;
+  final DateTime Function() now;
 
   @override
   ConsumerState<ScheduleScreen> createState() => _ScheduleState();
 }
 
 class _ScheduleState extends ConsumerState<ScheduleScreen> {
-  final _openedOn = indiaToday();
-  late DateTime month = _monthOf(_openedOn);
-  late final _datesController = ScrollController(
-    initialScrollOffset: (_openedOn.day - 1) * _dayWidth,
-    keepScrollOffset: false,
-  );
-  final _pending = <int>{};
-  int? _jumpDay;
+  late DateTime _today;
+  late DateTime _month;
+  late final AppLifecycleListener _lifecycle;
+  Timer? _midnight;
+  final _datesController = ScrollController(keepScrollOffset: false);
+  final _pending = <int, ({DateTime date, bool booked})>{};
 
   DateTime _monthOf(DateTime day) => DateTime(day.year, day.month);
 
-  void _selectMonth(DateTime next, {int day = 1}) {
-    setState(() {
-      month = next;
-      _jumpDay = day;
-    });
+  _CalendarRange get _range {
+    final current = _month == _monthOf(_today);
+    return (
+      today: _today,
+      first: current ? _today : _month,
+      // Keep future dates visible close to the end of the current month.
+      last: DateTime(_month.year, _month.month + 1, current ? 31 : 0),
+    );
   }
 
-  void _scrollToDayAfterLayout() {
-    final day = _jumpDay;
-    if (day == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_datesController.hasClients || _jumpDay != day) return;
-      _jumpDay = null;
-      final position = _datesController.position;
-      _datesController.jumpTo(
-        ((day - 1) * _dayWidth).clamp(0.0, position.maxScrollExtent),
-      );
+  @override
+  void initState() {
+    super.initState();
+    _today = plainDate(indiaTime(widget.now()));
+    _month = _monthOf(_today);
+    _refreshDate();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _refreshDate();
+        ref.invalidate(_monthProvider(_range));
+      },
+    );
+  }
+
+  void _refreshDate() {
+    final time = indiaTime(widget.now());
+    final today = plainDate(time);
+    final midnight = DateTime.utc(time.year, time.month, time.day + 1);
+    _midnight?.cancel();
+    _midnight = Timer(midnight.difference(time), _refreshDate);
+    if (_today == today) return;
+    final followsToday = _month == _monthOf(_today);
+    setState(() {
+      _today = today;
+      if (followsToday || _month.isBefore(_monthOf(today))) {
+        _month = _monthOf(today);
+      }
     });
+    if (_datesController.hasClients && _month == _monthOf(today)) {
+      _datesController.jumpTo(0);
+    }
+  }
+
+  void _selectMonth(DateTime next) {
+    _refreshDate();
+    final current = _monthOf(_today);
+    setState(() => _month = next.isBefore(current) ? current : next);
+    if (_datesController.hasClients) _datesController.jumpTo(0);
   }
 
   Future<void> _changeBooking(
@@ -98,20 +153,10 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
     RowData? booking,
   ) async {
     final id = machine['id'] as int;
-    if (!_pending.add(id)) return;
-    setState(() {});
+    _refreshDate();
+    if (date.isBefore(_today) || _pending.containsKey(id)) return;
+    setState(() => _pending[id] = (date: date, booked: !booked));
     try {
-      final approved = await confirm(
-        context,
-        booked
-            ? 'Do you want to cancel this schedule?'
-            : 'Do you want to schedule this machine for the selected date?',
-        '${machine['name']} · ${machineDiaLabel(machine)}\n${prettyDate(date)}',
-        action: 'Yes',
-        dismiss: 'No',
-      );
-      if (!mounted || !approved) return;
-
       final operations = ref.read(operationsProvider);
       if (operations != null) {
         await operations.saveBooking(
@@ -130,26 +175,48 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
           await repository.scheduleMachine(id, date);
         }
       }
-      if (mounted) {
-        if (operations == null) ref.invalidate(_monthProvider(month));
-        notify(context, booked ? 'Booking cancelled.' : 'Booking saved.');
-      }
     } catch (error) {
-      if (mounted) notify(context, friendlyError(error));
-    } finally {
-      if (mounted) setState(() => _pending.remove(id));
+      if (mounted) {
+        setState(() => _pending.remove(id));
+        notify(context, friendlyError(error));
+        ref.invalidate(_monthProvider(_range));
+      }
+      return;
     }
+
+    if (!mounted) return;
+    final provider = _monthProvider(_range);
+    final subscription = ref.listenManual(provider, (_, _) {});
+    try {
+      // Realtime only invalidates the snapshot. Keep the optimistic cell until
+      // a read started after the write replaces any earlier in-flight read.
+      ref.invalidate(provider);
+      await ref.read(provider.future);
+    } catch (_) {
+      // The calendar's retry state handles a failed read after a saved write.
+    } finally {
+      subscription.close();
+    }
+    if (mounted) setState(() => _pending.remove(id));
   }
 
   @override
   void dispose() {
+    _midnight?.cancel();
+    _lifecycle.dispose();
     _datesController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final result = ref.watch(_monthProvider(month));
+    ref.listen(
+      revisionsProvider(Dataset.schedule).select((update) => update.value),
+      (_, _) => _refreshDate(),
+    );
+    final range = _range;
+    final provider = _monthProvider(range);
+    final result = ref.watch(provider);
     return PageBody(
       children: [
         const SectionTitle('Machine Schedule'),
@@ -162,25 +229,25 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
             children: [
               IconButton(
                 tooltip: 'Previous month',
-                onPressed: () =>
-                    _selectMonth(DateTime(month.year, month.month - 1)),
+                onPressed: _month == _monthOf(_today)
+                    ? null
+                    : () =>
+                          _selectMonth(DateTime(_month.year, _month.month - 1)),
                 icon: const Icon(Icons.chevron_left),
               ),
               Text(
-                DateFormat.yMMMM().format(month),
+                DateFormat.yMMMM().format(_month),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               IconButton(
                 tooltip: 'Next month',
                 onPressed: () =>
-                    _selectMonth(DateTime(month.year, month.month + 1)),
+                    _selectMonth(DateTime(_month.year, _month.month + 1)),
                 icon: const Icon(Icons.chevron_right),
               ),
               TextButton.icon(
-                onPressed: () {
-                  final today = indiaToday();
-                  _selectMonth(_monthOf(today), day: today.day);
-                },
+                onPressed: () =>
+                    _selectMonth(_monthOf(plainDate(indiaTime(widget.now())))),
                 icon: const Icon(Icons.today_outlined),
                 label: const Text('Today'),
               ),
@@ -188,34 +255,38 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
           ),
         ),
         loadView(result, (calendar) {
-          final (rows, bookings) = calendar;
-          if (rows.isEmpty) return const Notice('No registered machines.');
-          _scrollToDayAfterLayout();
-          return _calendar(rows, bookings);
-        }, () => ref.invalidate(_monthProvider(month))),
+          if (calendar.machines.isEmpty) {
+            return const Notice('No registered machines.');
+          }
+          return _calendar(calendar, range);
+        }, () => ref.invalidate(provider)),
         if (widget.role == StaffRole.manager) const RecentScheduleUpdates(),
       ],
     );
   }
 
-  Widget _calendar(List<MachineScheduleRow> rows, List<RowData>? bookings) {
+  Widget _calendar(_CalendarData calendar, _CalendarRange range) {
     final theme = Theme.of(context);
-    final today = indiaToday();
-    final last = _calendarEnd(month);
+    final (machines: rows, :bookings, :todayBookings) = calendar;
+    final (:today, :first, :last) = range;
     final days = [
+      if (first != today) today,
       for (
-        var day = month;
+        var day = first;
         !day.isAfter(last);
         day = DateTime(day.year, day.month, day.day + 1)
       )
         day,
     ];
-    final bookingCells = <(int, String), RowData>{};
+    final bookingCells = <(int, String), RowData>{
+      for (final booking in todayBookings)
+        (booking['machine_id'] as int, isoDate(today)): booking,
+    };
     for (final booking in bookings ?? const <RowData>[]) {
-      final first = DateTime.parse(booking['start_date'] as String);
+      final start = DateTime.parse(booking['start_date'] as String);
       final through = DateTime.parse(booking['end_date'] as String);
       for (
-        var day = first.isBefore(month) ? month : first;
+        var day = start.isBefore(first) ? first : start;
         !day.isAfter(last) && !day.isAfter(through);
         day = DateTime(day.year, day.month, day.day + 1)
       ) {
@@ -233,7 +304,7 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
                     ? null
                     : ValueKey('schedule-date-${isoDate(date)}'),
                 width: width,
-                color: date == today ? const Color(0xFF254E84) : millBlue,
+                color: date == _today ? const Color(0xFF254E84) : millBlue,
                 child: Text(
                   title,
                   textAlign: TextAlign.center,
@@ -308,7 +379,6 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
                                 _bookingCell(
                                   row,
                                   date,
-                                  today,
                                   bookings != null,
                                   bookingCells[(
                                     row.machine['id'] as int,
@@ -332,35 +402,49 @@ class _ScheduleState extends ConsumerState<ScheduleScreen> {
   Widget _bookingCell(
     MachineScheduleRow row,
     DateTime date,
-    DateTime today,
     bool managed,
     RowData? booking,
   ) {
     final key = isoDate(date);
     final id = row.machine['id'] as int;
-    final booked = managed ? booking != null : row.bookedDates.contains(key);
-    final enabled = !_pending.contains(id) && !date.isBefore(today);
+    final pending = _pending[id];
+    final booked = pending?.date == date
+        ? pending!.booked
+        : managed
+        ? booking != null
+        : row.bookedDates.contains(key);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final (background, foreground) = switch ((dark, booked)) {
+      (false, false) => (const Color(0xFFEAF1FC), const Color(0xFF3568A8)),
+      (false, true) => (const Color(0xFFDCFCE7), const Color(0xFF15803D)),
+      (true, false) => (const Color(0xFF1B3454), const Color(0xFFA9CBFF)),
+      (true, true) => (const Color(0xFF153B28), const Color(0xFF91E6AD)),
+    };
     final label = booked ? 'Scheduled' : 'Available';
     return _CalendarCell(
       width: _dayWidth,
-      child: enabled
-          ? Semantics(
-              label: '${row.machine['name']}, ${prettyDate(date)}, $label',
-              excludeSemantics: false,
-              child: TextButton(
-                key: ValueKey('schedule-$id-$key'),
-                onPressed: () =>
-                    _changeBooking(row.machine, date, booked, booking),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                ),
-                child: ToneBadge(
-                  label,
-                  booked ? runningGreen : unconfirmedGrey,
-                ),
-              ),
-            )
-          : ToneBadge(label, booked ? runningGreen : unconfirmedGrey),
+      color: background,
+      child: SizedBox.expand(
+        child: Semantics(
+          label: '${row.machine['name']}, ${prettyDate(date)}',
+          child: TextButton(
+            key: ValueKey('schedule-$id-$key'),
+            onPressed: pending == null
+                ? () => _changeBooking(row.machine, date, booked, booking)
+                : null,
+            style: TextButton.styleFrom(
+              foregroundColor: foreground,
+              disabledForegroundColor: foreground,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              shape: const RoundedRectangleBorder(),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

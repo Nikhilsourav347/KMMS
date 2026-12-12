@@ -40,7 +40,11 @@ class _ProductionFixture implements MillData {
   final programDias = <({String jobId, String dia})>[
     (jobId: 'test', dia: '30A'),
   ];
+  final productionDias = <String, List<String>>{
+    'test': ['24', '26', '30A', '30A'],
+  };
   final sheetCalls = <(String, DateTime, Shift)>[];
+  int productionWrites = 0;
   bool reportHasData = false;
   int historyDays = 1;
 
@@ -74,6 +78,19 @@ class _ProductionFixture implements MillData {
 
   @override
   Future<List<RowData>> programs(String jobId) async => [];
+
+  @override
+  Future<List<RowData>> productionChoices() async => [
+    for (final job in await jobs())
+      if (job['archived_at'] == null && productionDias.containsKey(job['id']))
+        {
+          ...job,
+          'party': {'name': job['party']},
+          'programs': [
+            for (final dia in productionDias[job['id']]!) {'dia': dia},
+          ],
+        },
+  ];
 
   @override
   Future<List<RowData>> names(String table) async => [
@@ -237,7 +254,7 @@ class _ProductionFixture implements MillData {
   ) async {
     sheetCalls.add((jobId, date, shift));
     return {
-      'job': (await jobs()).single,
+      'job': (await jobs()).firstWhere((job) => job['id'] == jobId),
       'programs': [
         for (final dia in [24, '26', '30A'])
           {
@@ -253,6 +270,19 @@ class _ProductionFixture implements MillData {
                 ? '2026-11-26T01:00:00Z'
                 : null,
           },
+        {
+          'id': '30A-extra',
+          'dia': '30A',
+          'position': 2,
+          'ordered_kg': 90,
+          'previous_kg': 15,
+          'specification': 'Alternate design',
+          'loop_length': 2.85,
+          'shift_kg': entries[shift]?['30A-extra'],
+          'shift_version': entries[shift]?.containsKey('30A-extra') == true
+              ? '2026-11-26T01:00:00Z'
+              : null,
+        },
       ],
     };
   }
@@ -264,10 +294,11 @@ class _ProductionFixture implements MillData {
     Shift shift,
     List<RowData> lines,
   ) async {
-    entries[shift] = {
+    productionWrites++;
+    entries.putIfAbsent(shift, () => {}).addAll({
       for (final line in lines)
         line['program_id'] as String: line['quantity_kg'],
-    };
+    });
     productionChanges.add(++revision);
   }
 
@@ -645,54 +676,19 @@ void main() {
     }
   }
 
-  testWidgets('production job selection unlocks only after date and shift', (
+  testWidgets('production DIA choices sort naturally and filter jobs', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          jobsProvider.overrideWith(
-            (ref) async => [
-              {
-                'id': 'test',
-                'job_number': 'Test only',
-                'party': 'Fixture party',
-                'party_id': 'party-1',
-              },
-            ],
-          ),
-        ],
-        child: const MaterialApp(home: Scaffold(body: ProductionScreen())),
-      ),
-    );
-    await tester.pumpAndSettle();
-    Finder pickJob() => find.ancestor(
-      of: find.text('Select job number'),
-      matching: find.byType(OutlinedButton),
-    );
-    expect(tester.widget<OutlinedButton>(pickJob()).onPressed, isNull);
-    await tester.tap(find.text('Production date'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<OutlinedButton>(pickJob()).onPressed, isNull);
-    await tester.tap(find.text('Day'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<OutlinedButton>(pickJob()).onPressed, isNotNull);
-    await tester.tap(pickJob());
-    await tester.pumpAndSettle();
-    expect(find.text('Test only · Fixture party'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('day and night entries send all three DIAs separately', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1100, 1250);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
     final store = _ProductionFixture();
+    addTearDown(store.close);
+    store.productionDias.addAll({
+      'another': ['RIB 30', '2A', 'RIB 24A', '2', 'RIB 24', 'RIB 2'],
+      'archived': ['99'],
+    });
+    store.extraReportJobs.addAll([
+      {'id': 'another', 'job_number': 'QA-OTHER', 'party': 'Other party'},
+      {'id': 'archived', 'job_number': 'QA-OLD', 'archived_at': '2026-11-26'},
+    ]);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [millDataProvider.overrideWithValue(store)],
@@ -700,69 +696,139 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Select job number'), findsNothing);
+    expect(find.byType(DropdownButton<String>), findsNothing);
     await tester.tap(find.text('Production date'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
+    expect(find.byType(DropdownButton<String>), findsNothing);
     await tester.tap(find.text('Day'));
+    await tester.pumpAndSettle();
+    final dropdown = find.byType(DropdownButton<String>);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(dropdown)
+          .items!
+          .map((i) => i.value),
+      ['2', '2A', '24', '26', '30A', 'RIB 2', 'RIB 24', 'RIB 24A', 'RIB 30'],
+    );
+    expect(find.text('Select job number'), findsNothing);
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('30A').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Select job number'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('QA-024 · Fixture party'));
-    await tester.pumpAndSettle();
-
-    for (final shift in Shift.values) {
-      if (shift == Shift.night) {
-        await tester.ensureVisible(find.text('Night'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Night'));
-        await tester.pumpAndSettle();
-      }
-      for (final dia in ['24', '26', '30A']) {
-        expect(find.text('DIA $dia'), findsOneWidget);
-        expect(find.text('Program 1 · Herringbone $dia'), findsOneWidget);
-      }
-      final inputs = find.byWidgetPredicate(
-        (widget) =>
-            widget is TextFormField &&
-            widget.controller != null &&
-            widget.controller!.text.isEmpty,
-      );
-      expect(
-        find.text('${shift.label} Shift Production (KG)'),
-        findsNWidgets(3),
-      );
-      expect(inputs, findsNWidgets(3));
-      final fields = find.byType(TextFormField);
-      final quantities = shift == Shift.morning ? [1, 2, 3] : [4, 5, 6];
-      for (final (index, value) in quantities.indexed) {
-        final input = fields.at(index);
-        await tester.ensureVisible(input);
-        await tester.enterText(input, '$value');
-      }
-      final save = find.text('Confirm production');
-      await tester.ensureVisible(save);
-      await tester.pumpAndSettle();
-      await tester.tap(save);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-      expect(
-        store.entries[shift]!.values.map(grams).toList(),
-        quantities.map((value) => value * 1000).toList(),
-      );
-    }
-    expect(store.entries[Shift.morning]!.keys, ['24', '26', '30A']);
-    expect(store.entries[Shift.night]!.keys, ['24', '26', '30A']);
-    expect(find.text('Saved entry · edit to correct'), findsNWidgets(3));
-    final dateField = find.byType(DateField);
-    final today = indiaToday();
-    final yesterday = DateTime(today.year, today.month, today.day - 1);
-    tester.widget<DateField>(dateField).onChanged!(yesterday);
-    await tester.pumpAndSettle();
-    expect(store.sheetCalls.last, ('test', yesterday, Shift.night));
-    expect(find.text('DIA 30A'), findsOneWidget);
+    expect(find.text('QA-024 · Fixture party'), findsOneWidget);
+    expect(find.text('QA-OTHER · Other party'), findsNothing);
+    expect(find.text('QA-OLD'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'production saves only the selected DIA and resets dependent selections',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 1250);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = _ProductionFixture();
+      addTearDown(store.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [millDataProvider.overrideWithValue(store)],
+          child: const MaterialApp(home: Scaffold(body: ProductionScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Production date'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Day'));
+      await tester.pumpAndSettle();
+      for (final shift in Shift.values) {
+        if (shift == Shift.night) {
+          await tester.ensureVisible(find.text('Night'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Night'));
+          await tester.pumpAndSettle();
+          expect(find.text('Select DIA'), findsOneWidget);
+          expect(find.text('DIA 30A'), findsNothing);
+        }
+        tester
+            .widget<DropdownButton<String>>(find.byType(DropdownButton<String>))
+            .onChanged!('30A');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Select job number'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('QA-024 · Fixture party'));
+        await tester.pumpAndSettle();
+        expect(find.text('DIA 30A'), findsOneWidget);
+        expect(find.text('Program 1 · Herringbone 30A'), findsOneWidget);
+        expect(find.text('Program 2 · Alternate design'), findsOneWidget);
+        expect(find.text('DIA 24'), findsNothing);
+        expect(find.text('DIA 26'), findsNothing);
+        expect(
+          find.text('${shift.label} Shift Production (KG)'),
+          findsNWidgets(2),
+        );
+        final fields = find.byType(TextFormField);
+        final quantities = shift == Shift.morning ? [1, 2] : [4, 5];
+        for (final (index, value) in quantities.indexed) {
+          final input = fields.at(index);
+          await tester.ensureVisible(input);
+          await tester.enterText(input, '$value');
+        }
+        expect(find.text('Cumulative'), findsNWidgets(2));
+        expect(find.text('${10 + quantities.first}'), findsOneWidget);
+        expect(find.text('${100 - 10 - quantities.first}'), findsOneWidget);
+        final save = find.text('Save Production');
+        await tester.ensureVisible(save);
+        await tester.pumpAndSettle();
+        final submit = tester
+            .widget<FilledButton>(
+              find.ancestor(
+                of: save,
+                matching: find.byWidgetPredicate(
+                  (widget) => widget is FilledButton,
+                ),
+              ),
+            )
+            .onPressed!;
+        await tester.tap(save);
+        submit();
+        await tester.pumpAndSettle();
+        expect(find.text('Save shift production?'), findsOneWidget);
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        expect(
+          store.entries[shift]!.values.map(grams).toList(),
+          quantities.map((value) => value * 1000).toList(),
+        );
+      }
+      expect(store.productionWrites, 2);
+      expect(store.entries[Shift.morning]!.keys, ['30A', '30A-extra']);
+      expect(store.entries[Shift.night]!.keys, ['30A', '30A-extra']);
+      expect(find.text('Saved entry · edit to correct'), findsNWidgets(2));
+      tester
+          .widget<DropdownButton<String>>(find.byType(DropdownButton<String>))
+          .onChanged!('24');
+      await tester.pumpAndSettle();
+      expect(find.text('Select job number'), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+      final calls = store.sheetCalls.length;
+      final dateField = find.byType(DateField);
+      final today = indiaToday();
+      final yesterday = DateTime(today.year, today.month, today.day - 1);
+      tester.widget<DateField>(dateField).onChanged!(yesterday);
+      await tester.pumpAndSettle();
+      expect(store.sheetCalls, hasLength(calls));
+      expect(find.text('Select DIA'), findsOneWidget);
+      expect(find.text('Select job number'), findsNothing);
+    },
+  );
 
   testWidgets('Others requires and saves the entered design name', (
     tester,
