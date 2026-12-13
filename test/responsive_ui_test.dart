@@ -12,6 +12,7 @@ import 'package:ukm/core/repository.dart';
 import 'package:ukm/core/theme.dart';
 import 'package:ukm/features/authentication/authentication.dart';
 import 'package:ukm/features/operators/operators.dart';
+import 'package:ukm/features/reports/reports.dart';
 
 import '../tool/operator_preview_backend.dart';
 
@@ -148,6 +149,15 @@ void main() {
         ]) {
           await tap(label);
         }
+        await show(const Scaffold(body: ReportsScreen()));
+        expect(find.text('All Parties'), findsOneWidget);
+        await capture('report-filters');
+        await tap('Generate Report');
+        expect(find.text('Generate PDF'), findsOneWidget);
+        await tester.ensureVisible(find.text('TOTAL PRODUCTION'));
+        await tester.pumpAndSettle();
+        await capture('report-details');
+        expect(tester.takeException(), isNull);
         await store.auth.signIn(
           credentials['login'] as String,
           credentials['password'] as String,
