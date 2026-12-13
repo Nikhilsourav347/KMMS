@@ -67,6 +67,17 @@ begin
     raise exception 'Party picker included an unrelated job or omitted an ongoing job.';
   end if;
 
+  result := public.ukm_report_picker_options(null,null);
+  if not (result->'jobs' @> jsonb_build_array(jsonb_build_object('id',a),
+      jsonb_build_object('id',b),jsonb_build_object('id',c))) then
+    raise exception 'All Parties omitted eligible completed or ongoing jobs.';
+  end if;
+  result := public.ukm_report_picker_options(d,null);
+  if not (result->'jobs' @> jsonb_build_array(jsonb_build_object('id',a)))
+    or result->'jobs' @> jsonb_build_array(jsonb_build_object('id',b)) then
+    raise exception 'All Parties failed to apply the selected production date.';
+  end if;
+
   result := public.ukm_production_report(d,d,null,party,a,'28A RIB');
   if jsonb_array_length(result->'programs')<>2 or jsonb_array_length(result->'days')<>2
     or (select sum((r->>'morning_kg')::numeric+(r->>'night_kg')::numeric)

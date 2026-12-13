@@ -223,5 +223,5 @@ abstract interface class MillData {
     String? jobId,
     String? dia,
   });
-  Future<RowData> reportOptions({required String partyId, DateTime? date});
+  Future<RowData> reportOptions({String? partyId, DateTime? date});
 }

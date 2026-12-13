@@ -103,14 +103,11 @@ class _ProductionFixture implements MillData {
   ];
 
   @override
-  Future<RowData> reportOptions({
-    required String partyId,
-    DateTime? date,
-  }) async {
+  Future<RowData> reportOptions({String? partyId, DateTime? date}) async {
     final matches = (await jobs())
         .where(
           (job) =>
-              job['party_id'] == partyId &&
+              (partyId == null || job['party_id'] == partyId) &&
               (date == null ||
                   (reportDatesByJob[job['id']]?.contains(date) ?? true)),
         )
@@ -1228,6 +1225,72 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    'All Parties supports every filter combination with both production date modes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1180, 1650));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = _ProductionFixture()
+        ..reportHasData = true
+        ..extraReportJobs.addAll([
+          {'id': 'other', 'party_id': 'party-2', 'job_number': 'QA-OTHER'},
+          {
+            'id': 'old',
+            'party_id': 'party-1',
+            'job_number': 'QA-OLD',
+            'completed': true,
+          },
+        ])
+        ..programDias.addAll([
+          (jobId: 'old', dia: '26'),
+          (jobId: 'other', dia: '34'),
+        ]);
+      addTearDown(store.close);
+      for (final specific in [false, true]) {
+        for (final (party, job, dia, total)
+            in <(String?, String?, String?, String)>[
+              (null, null, null, '75 kg'),
+              (null, 'other', null, '25 kg'),
+              (null, null, '34', '25 kg'),
+              ('party-1', null, null, '50 kg'),
+              ('party-1', 'old', '26', '25 kg'),
+            ]) {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await openReports(tester, store);
+          expect(find.text('All Parties'), findsOneWidget);
+          expect(find.text('All Jobs'), findsOneWidget);
+          expect(find.text('All DIA'), findsOneWidget);
+          if (specific) await tapReportLabel(tester, 'Specific Date');
+          if (party != null) {
+            await tapReportLabel(tester, 'All Parties');
+            await tapReportLabel(tester, 'Fixture party');
+          }
+          if (job != null) {
+            await tapReportLabel(tester, 'All Jobs');
+            await tapReportLabel(tester, job == 'old' ? 'QA-OLD' : 'QA-OTHER');
+          }
+          if (dia != null) {
+            await tapReportLabel(tester, 'All DIA');
+            await tapReportLabel(tester, dia);
+          }
+          await tapReportLabel(tester, 'Generate Report');
+          expect(store.productionReportCalls.last, (
+            specific ? indiaToday() : null,
+            specific ? indiaToday() : null,
+            null,
+            party,
+            job,
+            dia,
+          ));
+          expect(find.text('TOTAL PRODUCTION'), findsOneWidget);
+          expect(find.text(total), findsWidgets);
+          expect(find.text('Generate PDF'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
   testWidgets('job report scopes full history by party, job and DIA', (
     tester,
   ) async {
@@ -1266,9 +1329,9 @@ void main() {
             find.widgetWithText(FilledButton, 'Generate Report'),
           )
           .onPressed,
-      isNull,
+      isNotNull,
     );
-    await tapReportLabel(tester, 'Select Party Name');
+    await tapReportLabel(tester, 'All Parties');
     expect(
       tester.getTopLeft(find.text('Fixture party')).dy,
       lessThan(tester.getTopLeft(find.text('Zeta Mills')).dy),
@@ -1398,7 +1461,7 @@ void main() {
         lessThan(tester.getTopLeft(find.text('Party Name')).dy),
       );
       expect(find.text('Date Range'), findsNothing);
-      await tapReportLabel(tester, 'Select Party Name');
+      await tapReportLabel(tester, 'All Parties');
       await tapReportLabel(tester, 'Fixture party');
       await tapReportLabel(tester, 'Generate Report');
       expect(find.text('Generate PDF'), findsOneWidget);
@@ -1563,7 +1626,7 @@ void main() {
       addTearDown(store.close);
       await openReports(tester, store);
       if (kind == ReportKind.job) {
-        await tapReportLabel(tester, 'Select Party Name');
+        await tapReportLabel(tester, 'All Parties');
         await tapReportLabel(tester, 'Fixture party');
       } else {
         await tapReportLabel(tester, kind.label);
@@ -1637,7 +1700,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tapReportLabel(tester, 'Select Party Name');
+        await tapReportLabel(tester, 'All Parties');
         await tapReportLabel(tester, 'Fixture party');
         await tapReportLabel(tester, 'Generate Report');
         final queries = store.productionReportCalls.length;
@@ -1799,10 +1862,7 @@ class _StartupBackend implements MillData {
   @override
   Future<List<RowData>> machineDay(DateTime date) async => [];
   @override
-  Future<RowData> reportOptions({
-    required String partyId,
-    DateTime? date,
-  }) async => {};
+  Future<RowData> reportOptions({String? partyId, DateTime? date}) async => {};
   @override
   Future<void> close() => auth.events.close();
   @override

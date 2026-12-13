@@ -76,14 +76,14 @@ class _OperatorDashboardState extends ConsumerState<OperatorDashboard> {
                 borderRadius: BorderRadius.circular(25),
               ),
               child: Padding(
-                padding: const EdgeInsets.all(26),
+                padding: const EdgeInsets.all(18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 8,
                   children: [
                     Text(
                       'Machine Operations',
-                      style: theme.textTheme.headlineLarge?.copyWith(
+                      style: theme.textTheme.headlineMedium?.copyWith(
                         color: softCream,
                       ),
                     ),
@@ -464,20 +464,63 @@ class _OperatorRollProductionState
         if (rolls.isEmpty)
           const Text('No rolls entered yet.')
         else
-          _table(
-            ['Roll No.', 'Weight (kg)', 'Edit'],
-            [
-              for (final roll in rolls)
-                [
-                  Text('${roll['roll_number']}'),
-                  Text(kg(grams(roll['weight_kg']))),
-                  _editable(roll)
-                      ? TextButton(
-                          onPressed: busy ? null : () => _edit(rolls, roll),
-                          child: const Text('Edit'),
-                        )
-                      : const SizedBox.shrink(),
+          Table(
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            columnWidths: const {
+              0: FlexColumnWidth(.8),
+              1: FlexColumnWidth(1.4),
+              2: FlexColumnWidth(1),
+            },
+            border: TableBorder(
+              horizontalInside: BorderSide(
+                color: Theme.of(context).dividerColor,
+              ),
+            ),
+            children: [
+              TableRow(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                ),
+                children: [
+                  for (final label in ['Roll No.', 'Weight (kg)', 'Edit'])
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
                 ],
+              ),
+              for (final roll in rolls)
+                TableRow(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        '${roll['roll_number']}',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        kg(grams(roll['weight_kg'])),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    _editable(roll)
+                        ? TextButton(
+                            onPressed: busy ? null : () => _edit(rolls, roll),
+                            child: const Text('Edit'),
+                          )
+                        : const SizedBox(height: 44),
+                  ],
+                ),
             ],
           ),
         Text('Total Rolls: ${rolls.length}'),
@@ -487,7 +530,10 @@ class _OperatorRollProductionState
         ),
         FilledButton(
           onPressed: busy || !rolls.any(_editable) ? null : _submit,
-          child: const Text('Submit for Manager Approval'),
+          child: const Text(
+            'Submit for Manager Approval',
+            textAlign: TextAlign.center,
+          ),
         ),
       ],
     );

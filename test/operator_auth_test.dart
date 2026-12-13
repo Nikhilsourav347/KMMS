@@ -67,6 +67,9 @@ void main() {
               } else {
                 expect(body['refresh_token'], 'temporary-refresh');
               }
+              if (!temporary) {
+                expect(body['password'], ' PermanentPassword!2026 ');
+              }
               return http.Response(
                 jsonEncode({
                   'access_token': token,
@@ -79,9 +82,6 @@ void main() {
                 200,
                 headers: {'content-type': 'application/json'},
               );
-              if (!temporary) {
-                expect(body['password'], ' PermanentPassword!2026 ');
-              }
             }
             if (request.url.path.endsWith('/rest/v1/rpc/ukm_profile')) {
               return http.Response(

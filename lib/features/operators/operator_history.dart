@@ -32,8 +32,12 @@ List<Widget> _approvalFields(RowData submission) => [
     Text('${field.$1}: ${cellText(field.$2)}'),
   if (submission['state'] == 'cancelled')
     const Text('Approval cancelled · official contribution 0 kg'),
-  if (submission['original_approved_kg'] != null && grams(submission['original_approved_kg']) != grams(submission['weight_kg']))
-    Text('Original Approved Production: ${kg(grams(submission['original_approved_kg']))} kg'),
+  if (submission['original_approved_kg'] != null &&
+      grams(submission['original_approved_kg']) !=
+          grams(submission['weight_kg']))
+    Text(
+      'Original Approved Production: ${kg(grams(submission['original_approved_kg']))} kg',
+    ),
 ];
 
 Future<void> _approvalDetails(
@@ -213,6 +217,7 @@ class _ApprovalHistoryState extends ConsumerState<_ApprovalHistory> {
               (value) => setState(() => date = value),
             ),
             SegmentedButton<String>(
+              showSelectedIcon: false,
               segments: const [
                 ButtonSegment(value: 'both', label: Text('Both Shifts')),
                 ButtonSegment(value: 'morning', label: Text('Day')),

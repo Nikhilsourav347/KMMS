@@ -92,7 +92,7 @@ class _LoginScreenState extends State<LoginScreen> {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
-                  vertical: 24,
+                  vertical: 52,
                 ),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 940),
@@ -100,7 +100,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     builder: (context, bounds) {
                       final wide = bounds.maxWidth >= 740;
                       final fields = Padding(
-                        padding: EdgeInsets.all(wide ? 38 : 22),
+                        padding: EdgeInsets.all(wide ? 30 : 16),
                         child: Form(
                           key: form,
                           child: AutofillGroup(
@@ -122,34 +122,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                   'Use your Unique Knitting Mills staff account.',
                                 ),
                                 const SizedBox(height: 20),
-                                SegmentedButton<StaffRole>(
-                                  direction: bounds.maxWidth < 600
-                                      ? Axis.vertical
-                                      : Axis.horizontal,
-                                  showSelectedIcon: false,
-                                  selected: {role},
-                                  onSelectionChanged: busy
+                                _LoginOptions(
+                                  selected: role,
+                                  onSelected: busy
                                       ? null
-                                      : (values) => setState(() {
-                                          role = values.first;
+                                      : (value) => setState(() {
+                                          role = value;
                                           email.clear();
                                           error = null;
                                           needsVerification = false;
                                         }),
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: StaffRole.manager,
-                                      label: Text('Manager Login'),
-                                    ),
-                                    ButtonSegment(
-                                      value: StaffRole.admin,
-                                      label: Text('Admin Login'),
-                                    ),
-                                    ButtonSegment(
-                                      value: StaffRole.operator,
-                                      label: Text('Operator Login'),
-                                    ),
-                                  ],
                                 ),
                                 const SizedBox(height: 16),
                                 TextFormField(
@@ -161,6 +143,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       : TextInputType.emailAddress,
                                   textInputAction: TextInputAction.next,
                                   decoration: InputDecoration(
+                                    errorMaxLines: 3,
                                     labelText: role == StaffRole.operator
                                         ? 'Login mobile'
                                         : 'Email address',
@@ -190,6 +173,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ? 'Enter your password.'
                                       : null,
                                   decoration: InputDecoration(
+                                    errorMaxLines: 3,
                                     labelText: 'Password',
                                     prefixIcon: const Icon(Icons.lock_outline),
                                     suffixIcon: IconButton(
@@ -274,32 +258,50 @@ class _LoginScreenState extends State<LoginScreen> {
                       return Card(
                         clipBehavior: Clip.antiAlias,
                         child: wide
-                            ? Row(
+                            ? Stack(
                                 children: [
-                                  Expanded(
-                                    child: ColoredBox(
-                                      color: millBlue,
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(38),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            const Logo(size: 100),
-                                            const SizedBox(height: 28),
-                                            Text(
-                                              companyName,
-                                              style: text.headlineLarge
-                                                  ?.copyWith(color: softCream),
-                                            ),
-                                          ],
+                                  const Positioned.fill(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Expanded(
+                                          child: ColoredBox(color: millBlue),
                                         ),
-                                      ),
+                                        Expanded(child: SizedBox()),
+                                      ],
                                     ),
                                   ),
-                                  Expanded(child: fields),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: ColoredBox(
+                                          color: millBlue,
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(38),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              children: [
+                                                const Logo(size: 100),
+                                                const SizedBox(height: 28),
+                                                Text(
+                                                  companyName,
+                                                  style: text.headlineLarge
+                                                      ?.copyWith(
+                                                        color: softCream,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(child: fields),
+                                    ],
+                                  ),
                                 ],
                               )
                             : fields,
@@ -320,6 +322,73 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
     );
   }
+}
+
+class _LoginOptions extends StatelessWidget {
+  const _LoginOptions({required this.selected, required this.onSelected});
+  final StaffRole selected;
+  final ValueChanged<StaffRole>? onSelected;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final colors = Theme.of(context).colorScheme;
+      final buttons = [
+        for (final role in [
+          StaffRole.manager,
+          StaffRole.admin,
+          StaffRole.operator,
+        ])
+          Semantics(
+            selected: selected == role,
+            child: OutlinedButton(
+              key: ValueKey('login-role-${role.name}'),
+              onPressed: onSelected == null ? null : () => onSelected!(role),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 12,
+                ),
+                foregroundColor: selected == role
+                    ? colors.onPrimaryContainer
+                    : colors.onSurface,
+                backgroundColor: selected == role
+                    ? colors.primaryContainer
+                    : colors.surface,
+                side: BorderSide(
+                  color: selected == role
+                      ? colors.primary
+                      : colors.outlineVariant,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: Text('${role.label} Login', textAlign: TextAlign.center),
+            ),
+          ),
+      ];
+      if (bounds.maxWidth >= MediaQuery.textScalerOf(context).scale(390)) {
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, button) in buttons.indexed) ...[
+                if (index > 0) const SizedBox(width: 8),
+                Expanded(child: button),
+              ],
+            ],
+          ),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: buttons,
+      );
+    },
+  );
 }
 
 class ThemeMenu extends StatelessWidget {

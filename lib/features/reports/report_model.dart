@@ -47,7 +47,7 @@ class ReportRequest {
     if (isShift)
       'Shift · ${shift?.label ?? 'Both'}'
     else ...[
-      if (partyName case final name?) 'Party · $name',
+      partyName == null ? 'All Parties' : 'Party · $partyName',
       jobNumber == null ? 'All Jobs' : 'Job · $jobNumber',
       dia == null ? 'All DIA' : 'DIA $dia',
     ],

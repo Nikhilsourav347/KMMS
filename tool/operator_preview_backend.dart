@@ -1064,12 +1064,18 @@ class LocalOperatorPreview
   }
 
   @override
-  Future<RowData> reportOptions({
-    required String partyId,
-    DateTime? date,
-  }) async {
+  Future<RowData> reportOptions({String? partyId, DateTime? date}) async {
     final selected = (await jobs())
-        .where((j) => j['party_id'] == partyId)
+        .where(
+          (j) =>
+              (partyId == null || j['party_id'] == partyId) &&
+              (date == null ||
+                  _rows('entries').any(
+                    (e) =>
+                        e['production_date'] == isoDate(date) &&
+                        _get('programs', e['program_id'])['job_id'] == j['id'],
+                  )),
+        )
         .toList();
     return {
       'jobs': selected,

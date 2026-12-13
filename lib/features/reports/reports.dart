@@ -37,7 +37,7 @@ final _partiesProvider = FutureProvider.autoDispose<List<RowData>>((ref) {
 });
 
 final _optionsProvider = FutureProvider.autoDispose
-    .family<RowData, ({String partyId, DateTime? date})>((ref, filters) {
+    .family<RowData, ({String? partyId, DateTime? date})>((ref, filters) {
       ref.watch(_productionRevision.select((value) => value.value));
       return ref
           .watch(repositoryProvider)
@@ -163,7 +163,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     };
     final selectedParty = partyId;
     final optionsKey =
-        selectedParty != null && partyNames.containsKey(selectedParty)
+        isJob &&
+            (selectedParty == null || partyNames.containsKey(selectedParty))
         ? _optionsProvider((partyId: selectedParty, date: jobDate))
         : null;
     final options = optionsKey == null ? null : ref.watch(optionsKey);
@@ -181,7 +182,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final partyValid =
         parties?.isLoading == false &&
         !parties!.hasError &&
-        partyNames.containsKey(selectedParty);
+        (selectedParty == null || partyNames.containsKey(selectedParty));
     final jobValid =
         options?.isLoading == false &&
         !options!.hasError &&
@@ -247,11 +248,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       parties!,
                       (_) => _ReportPicker(
                         label: 'Party Name',
-                        placeholder: 'Select Party Name',
-                        value: partyId,
-                        options: partyNames,
+                        placeholder: 'All Parties',
+                        value: partyId ?? _all,
+                        options: {_all: 'All Parties', ...partyNames},
                         onChanged: (value) => _edit(() {
-                          partyId = value;
+                          partyId = value == _all ? null : value;
                           jobId = dia = _all;
                         }),
                       ),
@@ -274,10 +275,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       label: 'Job Number',
                       placeholder: 'Select Job Number',
                       value: jobId,
-                      options: {
-                        if (jobNames.isNotEmpty) _all: 'All Jobs',
-                        ...jobNames,
-                      },
+                      options: {_all: 'All Jobs', ...jobNames},
                       onChanged: (value) => _edit(() {
                         jobId = value;
                         dia = _all;
@@ -286,8 +284,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     if (options?.hasValue == true && jobNames.isEmpty)
                       Text(
                         jobDate == null
-                            ? 'No jobs belong to this party.'
-                            : 'No jobs recorded production for this party on the selected date.',
+                            ? 'No jobs match the selected party.'
+                            : 'No jobs recorded production for the selected filters on this date.',
                       ),
                     const SizedBox(height: 14),
                     _ReportPicker(
@@ -295,7 +293,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                       placeholder: 'Select DIA',
                       value: dia,
                       options: {
-                        if (dias.isNotEmpty) _all: 'All DIA',
+                        _all: 'All DIA',
                         for (final item in dias) item: item,
                       },
                       onChanged: (value) => _edit(() => dia = value),

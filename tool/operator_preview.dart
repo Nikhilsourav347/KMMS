@@ -11,7 +11,9 @@ Future<void> main() async {
     Directionality(
       textDirection: TextDirection.ltr,
       child: Banner(
-        message: 'LOCAL REVIEW',
+        message: bool.fromEnvironment('KMMS_HOSTED_PREVIEW')
+            ? 'SAMPLE PREVIEW'
+            : 'LOCAL REVIEW',
         location: BannerLocation.topEnd,
         child: MillApp(openBackend: () async => backend),
       ),

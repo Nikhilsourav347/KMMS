@@ -213,7 +213,7 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = manager && section == 3 ? null : ref.watch(_workspace(scope));
+    final state = ref.watch(_workspace(scope));
     return PageBody(
       children: [
         if (manager)
@@ -224,6 +224,14 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               icon: const Icon(Icons.person_add_alt_1),
               label: const Text('Add Operator'),
             ),
+          ),
+        if (manager)
+          _OperatorSections(
+            selected: section,
+            pending: state.value == null
+                ? null
+                : rows(state.value!['submissions']).where(_awaiting).length,
+            onSelected: (value) => setState(() => section = value),
           ),
         if (section != 3)
           Wrap(
@@ -247,25 +255,10 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               ),
             ],
           ),
-        if (manager)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, label: Text('Assignments')),
-                ButtonSegment(value: 1, label: Text('Operators')),
-                ButtonSegment(value: 2, label: Text('Production Approvals')),
-                ButtonSegment(value: 3, label: Text('Approval History')),
-              ],
-              selected: {section},
-              onSelectionChanged: (values) =>
-                  setState(() => section = values.single),
-            ),
-          ),
         if (manager && section == 3)
           const _ApprovalHistory()
         else
-          loadView(state!, (data) {
+          loadView(state, (data) {
             if (!manager) return _assignments(data);
             return switch (section) {
               0 => _assignments(data),
@@ -923,6 +916,129 @@ class _OperatorFormState extends State<_OperatorForm> {
         ),
       ),
     ],
+  );
+}
+
+class _OperatorSections extends StatelessWidget {
+  const _OperatorSections({
+    required this.selected,
+    required this.pending,
+    required this.onSelected,
+  });
+  final int selected;
+  final int? pending;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final columns = bounds.maxWidth >= 880 ? 4 : 2;
+      final colors = Theme.of(context).colorScheme;
+      const sections = [
+        ('Assignments', Icons.assignment_outlined),
+        ('Operators', Icons.people_outline),
+        ('Production Approvals', Icons.fact_check_outlined),
+        ('Approval History', Icons.history),
+      ];
+      final labelStyle = Theme.of(
+        context,
+      ).textTheme.labelLarge!.copyWith(fontWeight: FontWeight.w700);
+      final textScaler = MediaQuery.textScalerOf(context);
+      final labelWidth = (bounds.maxWidth - (columns - 1) * 10) / columns - 16;
+      var labelHeight = 0.0;
+      for (final section in sections) {
+        final painter = TextPainter(
+          text: TextSpan(text: section.$1, style: labelStyle),
+          textDirection: Directionality.of(context),
+          textScaler: textScaler,
+        )..layout(maxWidth: labelWidth);
+        if (painter.height > labelHeight) labelHeight = painter.height;
+        painter.dispose();
+      }
+      final contentHeight = 24 + 24 + 12 + labelHeight + textScaler.scale(18);
+      final tileHeight = contentHeight < 116 ? 116.0 : contentHeight;
+      return Column(
+        spacing: 10,
+        children: [
+          for (var first = 0; first < sections.length; first += columns)
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var index = first; index < first + columns; index++) ...[
+                    if (index > first) const SizedBox(width: 10),
+                    Expanded(
+                      child: Semantics(
+                        selected: selected == index,
+                        button: true,
+                        child: Material(
+                          color: selected == index
+                              ? colors.primaryContainer
+                              : colors.surface,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: selected == index
+                                  ? colors.primary
+                                  : colors.outlineVariant,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: ValueKey('operator-section-$index'),
+                            onTap: () => onSelected(index),
+                            child: SizedBox(
+                              height: tileHeight,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 12,
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  spacing: 6,
+                                  children: [
+                                    Icon(
+                                      sections[index].$2,
+                                      color: selected == index
+                                          ? colors.onPrimaryContainer
+                                          : colors.primary,
+                                    ),
+                                    Text(
+                                      sections[index].$1,
+                                      textAlign: TextAlign.center,
+                                      style: labelStyle.copyWith(
+                                        color: selected == index
+                                            ? colors.onPrimaryContainer
+                                            : colors.onSurface,
+                                      ),
+                                    ),
+                                    if (index == 2 && pending != null)
+                                      Text(
+                                        '$pending pending',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: selected == index
+                                              ? colors.onPrimaryContainer
+                                              : colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      );
+    },
   );
 }
 
