@@ -99,7 +99,8 @@ void main() {
       expect(find.byType(Logo), findsOneWidget);
       expect(find.text(companyName), findsOneWidget);
       expect(find.text('Machine Operations'), findsOneWidget);
-      expect(find.text('Kumar · Operator'), findsOneWidget);
+      expect(find.text('Kumar'), findsOneWidget);
+      expect(find.text('9876543210'), findsOneWidget);
       expect(find.text('Production Entry'), findsOneWidget);
       expect(find.byIcon(Icons.logout), findsNothing);
       expect(find.text('Logout'), findsNothing);

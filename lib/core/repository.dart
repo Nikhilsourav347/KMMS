@@ -142,6 +142,8 @@ abstract interface class OperatorOperations {
     required DateTime date,
     required Shift shift,
     String? assignmentId,
+    DateTime? startsAt,
+    DateTime? endsAt,
   });
   Future<void> endOperatorAssignment(String assignmentId);
   Future<void> saveRoll({
@@ -154,6 +156,8 @@ abstract interface class OperatorOperations {
     required String submissionId,
     required bool approve,
     String message = '',
+    RowData? expectedSubmission,
+    int? expectedProduction,
   });
   Future<void> editApproval({
     required RowData submission,

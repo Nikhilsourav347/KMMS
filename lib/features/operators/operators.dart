@@ -1,9 +1,11 @@
 import 'dart:typed_data';
+import 'dart:async';
 import 'dart:convert' show utf8;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/auth.dart';
 import '../../core/domain.dart';
@@ -31,7 +33,33 @@ final _workspace = FutureProvider.autoDispose.family<RowData, _Scope>((
   if (operations == null) {
     throw const MillError('Operator services are unavailable.');
   }
-  return operations.operatorWorkspace(date: scope.date, shift: scope.shift);
+  Timer? boundary;
+  var disposed = false;
+  ref.onDispose(() {
+    disposed = true;
+    boundary?.cancel();
+  });
+  return operations
+      .operatorWorkspace(date: scope.date, shift: scope.shift)
+      .then((data) {
+        if (disposed) return data;
+        final now =
+            DateTime.tryParse('${data['server_now']}') ??
+            DateTime.now().toUtc();
+        final next = [
+          for (final row in rows(data['assignments']))
+            for (final key in ['scheduled_start', 'scheduled_end'])
+              if (DateTime.tryParse('${row[key]}') case final time?)
+                if (row['ended_at'] == null && time.isAfter(now)) time,
+        ]..sort();
+        if (next.isNotEmpty) {
+          boundary = Timer(
+            next.first.difference(now) + const Duration(milliseconds: 100),
+            ref.invalidateSelf,
+          );
+        }
+        return data;
+      });
 });
 
 String _id(RowData row) => row['id'] as String;
@@ -39,8 +67,23 @@ String _date(RowData row) => (row['date'] ?? row['production_date']) as String;
 bool _enabled(RowData row) =>
     row['enabled'] != false && row['disabled_at'] == null;
 bool _editable(RowData roll) =>
-    roll['editable'] == true ||
+    roll['editable'] as bool? ??
     const ['open', 'draft', 'returned', 'correction'].contains(roll['state']);
+bool _active(RowData row) =>
+    row['active'] as bool? ??
+    (row['ended_at'] == null &&
+        DateTime.tryParse(
+              '${row['scheduled_start']}',
+            )?.isAfter(DateTime.now()) !=
+            true &&
+        DateTime.tryParse('${row['scheduled_end']}')?.isAfter(DateTime.now()) !=
+            false);
+String _rollTime(RowData row) => row['created_at'] == null
+    ? 'Not recorded'
+    : DateFormat(
+        'h:mm a',
+      ).format(indiaTime(DateTime.parse('${row['created_at']}')));
+String _sessionTime(Object? value) => dbTimeLabel(value);
 bool _awaiting(RowData submission) =>
     const ['submitted', 'pending'].contains(submission['state']);
 String _machine(RowData row) =>
@@ -65,6 +108,76 @@ Widget _table(List<String> columns, List<List<Widget>> records) =>
       ),
     );
 
+Widget _rollDetailsTable(List<RowData> rolls) => _table(
+  ['Roll No.', 'Weight (kg)', 'Added Time'],
+  [
+    for (final roll in rolls)
+      [
+        Text('${roll['roll_number']}'),
+        Text(kg(grams(roll['weight_kg']))),
+        Text(
+          roll['created_at'] == null
+              ? 'Not recorded'
+              : dbTimeLabel(roll['created_at']),
+        ),
+      ],
+  ],
+);
+Widget _approvalCalculation(RowData assignment, int weight) {
+  final produced = grams(assignment['produced_kg']);
+  final ordered = grams(
+    assignment['current_ordered_kg'] ?? assignment['ordered_kg'],
+  );
+  final after = produced + weight;
+  final fields = <(String, int)>[
+    ('Ordered Quantity', ordered),
+    ('Cumulative Production Before Approval', produced),
+    ('Operator Submitted Production', weight),
+    ('Cumulative Production After Approval', after),
+    (
+      'Remaining Quantity After Approval',
+      ordered > after ? ordered - after : 0,
+    ),
+    if (after > ordered) ('Excess Production', after - ordered),
+  ];
+  return Builder(
+    builder: (context) => Table(
+      columnWidths: const {0: FlexColumnWidth(2), 1: FlexColumnWidth()},
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      border: TableBorder(
+        horizontalInside: BorderSide(color: Theme.of(context).dividerColor),
+      ),
+      children: [
+        TableRow(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          ),
+          children: [
+            for (final label in ['Particulars', 'Quantity'])
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  label,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+          ],
+        ),
+        for (final field in fields)
+          TableRow(
+            children: [
+              Padding(padding: const EdgeInsets.all(8), child: Text(field.$1)),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text('${kg(field.$2)} kg', textAlign: TextAlign.right),
+              ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
 Widget _jobDetails(RowData row) => Panel(
   padding: const EdgeInsets.all(14),
   child: Column(
@@ -84,6 +197,12 @@ Widget _jobDetails(RowData row) => Panel(
         ('Ordered Quantity', '${kg(grams(row['ordered_kg']))} kg'),
         if (row['remarks']?.toString().trim().isNotEmpty == true)
           ('Remarks', row['remarks']),
+        if (row.containsKey('scheduled_start'))
+          ('Assignment Start Time', _sessionTime(row['scheduled_start'])),
+        if (row.containsKey('scheduled_end'))
+          ('Assignment End Time', _sessionTime(row['scheduled_end'])),
+        if (row['ended_at'] != null)
+          ('Actual Session End Time', _sessionTime(row['ended_at'])),
       ])
         Text('${field.$1}: ${cellText(field.$2)}'),
     ],
@@ -163,7 +282,7 @@ class OperatorManagementScreen extends ConsumerStatefulWidget {
 }
 
 class _ManagementState extends ConsumerState<OperatorManagementScreen> {
-  DateTime date = indiaToday();
+  DateTime date = ShiftWindow.at(DateTime.now()).date;
   Shift shift = ShiftWindow.at(DateTime.now()).shift;
   int section = 0;
   bool busy = false;
@@ -179,7 +298,10 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
     } catch (error) {
       if (mounted) notify(context, friendlyError(error));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        ref.invalidate(_workspace);
+        setState(() => busy = false);
+      }
     }
   }
 
@@ -213,7 +335,9 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(_workspace(scope));
+    final state = ref.watch(
+      _workspace(manager ? scope : (date: null, shift: null)),
+    );
     return PageBody(
       children: [
         if (manager)
@@ -233,7 +357,7 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                 : rows(state.value!['submissions']).where(_awaiting).length,
             onSelected: (value) => setState(() => section = value),
           ),
-        if (section != 3)
+        if (manager && section != 3)
           Wrap(
             spacing: 12,
             runSpacing: 12,
@@ -272,6 +396,13 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
 
   Widget _assignments(RowData data) {
     final assignments = rows(data['assignments']);
+    final active = assignments.where(_active).toList();
+    final future = assignments
+        .where((row) => row['ended_at'] == null && !_active(row))
+        .toList();
+    final history = assignments
+        .where((row) => row['ended_at'] != null)
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -287,91 +418,154 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
             inline: true,
           ),
         Text(
-          'Current Assignments',
+          manager ? 'Active Assignments' : 'Live Operator Assignments',
           style: Theme.of(context).textTheme.titleLarge,
         ),
-        if (assignments.isEmpty)
-          const Notice('No assignments for this date and shift.')
+        if (active.isEmpty)
+          const Notice('No active machine assignments.')
         else
           Panel(
             padding: const EdgeInsets.all(4),
             child: _table(
               manager
                   ? [
-                      'Machine / DIA',
-                      'Operator Name',
-                      'Job Number',
-                      'Party Name',
+                      'Operator',
+                      'DIA',
+                      'Job No.',
+                      'Start Time',
+                      'End Time',
+                      'Action',
                     ]
                   : [
                       'Operator Name',
+                      'Mobile Number',
                       'Machine / DIA',
-                      'Job Number',
+                      'Job No.',
                       'Party Name',
-                      'Approved Production',
+                      'Shift',
+                      'Machine Status',
                     ],
               [
-                for (final assignment in assignments)
+                for (final assignment in active)
                   [
-                    if (!manager)
-                      TextButton(
-                        onPressed: () =>
-                            _inspect(data, assignment['operator_id'] as String),
-                        child: Text(cellText(assignment['operator_name'])),
-                      ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_machine(assignment)),
-                        if (assignment['ended_at'] != null)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 6),
-                            child: Text('(Ended)'),
-                          ),
-                        if (manager && assignment['ended_at'] == null)
-                          PopupMenuButton<String>(
-                            enabled: !busy,
-                            onSelected: (value) async {
-                              if (value == 'edit') {
-                                await _assignment(data, assignment);
-                                return;
-                              }
-                              if (await confirm(
-                                context,
-                                'End assignment?',
-                                'Rolls and production history will be preserved.',
-                                action: 'End Assignment',
-                              )) {
-                                await _run(
-                                  (api) => api.endOperatorAssignment(
-                                    _id(assignment),
-                                  ),
-                                );
-                              }
-                            },
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                value: 'edit',
-                                child: Text('Correct Assignment'),
-                              ),
-                              PopupMenuItem(
-                                value: 'end',
-                                child: Text('End Assignment'),
-                              ),
-                            ],
-                          ),
-                      ],
+                    TextButton(
+                      onPressed: () =>
+                          _inspect(data, assignment['operator_id'] as String),
+                      child: Text(cellText(assignment['operator_name'])),
                     ),
-                    if (manager) Text(cellText(assignment['operator_name'])),
+                    if (!manager) Text(cellText(assignment['mobile'])),
+                    Text(
+                      manager
+                          ? 'DIA ${assignment['dia']}'
+                          : _machine(assignment),
+                    ),
                     Text(cellText(assignment['job_number'])),
-                    Text(cellText(assignment['party'])),
-                    if (!manager)
-                      Text('${kg(grams(assignment['approved_kg']))} kg'),
+                    if (manager) ...[
+                      Text(_sessionTime(assignment['scheduled_start'])),
+                      Text(_sessionTime(assignment['scheduled_end'])),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: busy
+                                ? null
+                                : () => _run(
+                                    (api) => api.endOperatorAssignment(
+                                      _id(assignment),
+                                    ),
+                                  ),
+                            child: const Text('End Session'),
+                          ),
+                          IconButton(
+                            tooltip: 'Correct Assignment',
+                            onPressed: busy
+                                ? null
+                                : () => _assignment(data, assignment),
+                            icon: const Icon(Icons.edit_outlined),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      Text(cellText(assignment['party'])),
+                      Text(_shift(assignment)),
+                      Text(
+                        assignment['machine_running'] == true
+                            ? 'Running'
+                            : 'Stopped',
+                      ),
+                    ],
                   ],
               ],
             ),
           ),
-        if (!manager) _operators(data),
+        if (manager && future.isNotEmpty)
+          ExpansionTile(
+            title: const Text('Scheduled Assignments'),
+            children: [
+              for (final assignment in future)
+                ListTile(
+                  title: Text(
+                    '${assignment['operator_name']} · DIA ${assignment['dia']} · Job ${assignment['job_number']}',
+                  ),
+                  subtitle: Text(
+                    '${_sessionTime(assignment['scheduled_start'])} to ${_sessionTime(assignment['scheduled_end'])}',
+                  ),
+                  onTap: () => _assignment(data, assignment),
+                ),
+            ],
+          ),
+        if (manager)
+          ExpansionTile(
+            title: const Text('Assignment History'),
+            children: [
+              if (history.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('No ended assignments for this date and shift.'),
+                )
+              else
+                _table(
+                  [
+                    'Date',
+                    'Shift',
+                    'Operator',
+                    'DIA',
+                    'Job No.',
+                    'Start Time',
+                    'End Time',
+                    'Total Rolls',
+                    'Production',
+                    'Action',
+                  ],
+                  [
+                    for (final assignment in history)
+                      [
+                        Text(dbDateLabel(_date(assignment))),
+                        Text(_shift(assignment)),
+                        Text(cellText(assignment['operator_name'])),
+                        Text('DIA ${assignment['dia']}'),
+                        Text(cellText(assignment['job_number'])),
+                        Text(_sessionTime(assignment['scheduled_start'])),
+                        Text(_sessionTime(assignment['ended_at'])),
+                        Text(
+                          '${assignment['total_rolls'] ?? rows(data['rolls']).where((r) => r['assignment_id'] == _id(assignment)).length}',
+                        ),
+                        Text('${kg(grams(assignment['approved_kg']))} kg'),
+                        TextButton(
+                          onPressed: () =>
+                              _workDetails(context, assignment, data),
+                          child: const Text('View Details'),
+                        ),
+                      ],
+                  ],
+                ),
+            ],
+          ),
+        if (!manager)
+          ExpansionTile(
+            title: const Text('Operator Profiles'),
+            children: [_operators(data)],
+          ),
       ],
     );
   }
@@ -381,12 +575,15 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
       data['operators'],
     ).where((row) => _id(row) == operatorId).firstOrNull;
     if (operator == null) return;
+    final assignments = rows(
+      data['assignments'],
+    ).where((row) => row['operator_id'] == operatorId && _active(row)).toList();
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: Text(cellText(operator['full_name'] ?? operator['name'])),
         content: SizedBox(
-          width: 680,
+          width: 600,
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -396,28 +593,19 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                 Text('Mobile Number: ${operator['phone']}'),
                 if (operator['details']?.toString().isNotEmpty == true)
                   Text('Additional Details: ${operator['details']}'),
-                for (final assignment in rows(
-                  data['assignments'],
-                ).where((row) => row['operator_id'] == operatorId)) ...[
-                  Text(
-                    '${_machine(assignment)} · ${_shift(assignment)} Shift',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
+                Text(
+                  'Account Status: ${_enabled(operator) ? 'Active' : 'Disabled'}',
+                ),
+                Text(
+                  'Current Shift: ${assignments.isEmpty ? 'Not assigned' : assignments.map(_shift).toSet().join(', ')}',
+                ),
+                if (assignments.isEmpty)
+                  const Text('No active machine assignments.'),
+                for (final assignment in assignments) ...[
+                  Text(_machine(assignment)),
                   _jobDetails(assignment),
-                  _table(
-                    ['Roll Number', 'Weight (kg)'],
-                    [
-                      for (final roll in rows(
-                        data['rolls'],
-                      ).where((row) => row['assignment_id'] == _id(assignment)))
-                        [
-                          Text('${roll['roll_number']}'),
-                          Text(kg(grams(roll['weight_kg']))),
-                        ],
-                    ],
-                  ),
                   Text(
-                    'Approved Production Quantity: ${kg(grams(assignment['approved_kg']))} kg',
+                    'Machine Status: ${assignment['machine_running'] == true ? 'Running' : 'Stopped'}',
                   ),
                 ],
               ],
@@ -426,7 +614,14 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              _workHistory(context, operator);
+            },
+            child: const Text('View Work History'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Close'),
           ),
         ],
@@ -563,47 +758,37 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               if (assignment == null) return const SizedBox.shrink();
               final rolls = rows(submission['rolls']);
               final weight = _weight(rolls);
-              final produced = grams(assignment['produced_kg']);
-              final ordered = grams(assignment['ordered_kg']);
               return Panel(
                 padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 12,
+                  spacing: 10,
                   children: [
                     Text(
                       cellText(assignment['operator_name']),
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     Text(
-                      '${dbDateLabel(_date(assignment))} · ${_shift(assignment)} Shift · ${_machine(assignment)}',
+                      '${_machine(assignment)} · Job ${assignment['job_number']}',
+                    ),
+                    Text('Party Name: ${assignment['party']}'),
+                    Text(
+                      '${dbDateLabel(_date(assignment))} · ${_shift(assignment)} Shift',
                     ),
                     Text(
-                      'Job ${assignment['job_number']} · ${assignment['party']} · ${assignment['specification']}',
+                      'Assignment Start Time: ${_sessionTime(assignment['scheduled_start'])}',
                     ),
-                    _table(
-                      ['Roll Number', 'Weight (kg)'],
-                      [
-                        for (final roll in rolls)
-                          [
-                            Text('${roll['roll_number']}'),
-                            Text(kg(grams(roll['weight_kg']))),
-                          ],
-                      ],
-                    ),
-                    for (final field in <(String, int)>[
-                      ('Total Submitted Roll Weight', weight),
-                      ('Ordered Quantity', ordered),
-                      ('Previously Recorded Production', produced),
-                      ('Production After Approval', produced + weight),
-                      (
-                        'Remaining Balance After Approval',
-                        ordered > produced + weight
-                            ? ordered - produced - weight
-                            : 0,
+                    if (assignment['ended_at'] != null)
+                      Text(
+                        'Actual End Time: ${_sessionTime(assignment['ended_at'])}',
                       ),
-                    ])
-                      Text('${field.$1}: ${kg(field.$2)} kg'),
+                    Text('Total Submitted Rolls: ${rolls.length}'),
+                    Text('Total Submitted Roll Weight: ${kg(weight)} kg'),
+                    _approvalCalculation(assignment, weight),
+                    ExpansionTile(
+                      title: const Text('View Roll Details'),
+                      children: [_rollDetailsTable(rolls)],
+                    ),
                     OutlinedButton(
                       onPressed: busy
                           ? null
@@ -625,37 +810,76 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                       onPressed: busy
                           ? null
                           : () => _run((api) async {
-                              await api.reviewRolls(
-                                submissionId: _id(submission),
-                                approve: true,
+                              final fresh = await api.operatorWorkspace(
+                                date: date,
+                                shift: shift,
                               );
-                              if (context.mounted) {
-                                RowData? receipt;
-                                try {
-                                  final refreshed = await api.operatorWorkspace(
-                                    date: date,
-                                    shift: shift,
-                                  );
-                                  receipt = rows(refreshed['submissions'])
-                                      .where(
-                                        (row) => _id(row) == _id(submission),
-                                      )
-                                      .firstOrNull;
-                                } catch (_) {
-                                  if (context.mounted) {
-                                    notify(
-                                      context,
-                                      'Production approved. Open Approval History to view the confirmation.',
-                                    );
-                                  }
-                                }
-                                if (context.mounted && receipt != null) {
-                                  await _approvalDetails(
-                                    context,
-                                    receipt,
-                                    title: 'Production Approved Successfully',
-                                  );
-                                }
+                              final request = rows(fresh['submissions'])
+                                  .where((row) => _id(row) == _id(submission))
+                                  .firstOrNull;
+                              final current = rows(fresh['assignments'])
+                                  .where(
+                                    (row) =>
+                                        _id(row) == submission['assignment_id'],
+                                  )
+                                  .firstOrNull;
+                              if (request == null ||
+                                  current == null ||
+                                  !_awaiting(request)) {
+                                throw const MillError(
+                                  'This submission was already reviewed.',
+                                );
+                              }
+                              if (!context.mounted) return;
+                              final confirmed = await showDialog<bool>(
+                                context: context,
+                                builder: (dialogContext) => AlertDialog(
+                                  title: const Text('Approve Production?'),
+                                  content: SizedBox(
+                                    width: 500,
+                                    child: SingleChildScrollView(
+                                      child: _approvalCalculation(
+                                        current,
+                                        _weight(rows(request['rolls'])),
+                                      ),
+                                    ),
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(dialogContext, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          Navigator.pop(dialogContext, true),
+                                      child: const Text('Confirm Approval'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (confirmed != true) return;
+                              await api.reviewRolls(
+                                submissionId: _id(request),
+                                approve: true,
+                                expectedSubmission: request,
+                                expectedProduction: grams(
+                                  current['produced_kg'],
+                                ),
+                              );
+                              final refreshed = await api.operatorWorkspace(
+                                date: date,
+                                shift: shift,
+                              );
+                              final receipt = rows(refreshed['submissions'])
+                                  .where((row) => _id(row) == _id(request))
+                                  .firstOrNull;
+                              if (context.mounted && receipt != null) {
+                                await _approvalDetails(
+                                  context,
+                                  receipt,
+                                  title: 'Production Approved Successfully',
+                                );
                               }
                             }),
                       child: const Text('Approve Production'),
@@ -1068,10 +1292,69 @@ class _AssignmentFormState extends State<_AssignmentForm> {
   late String? operatorId = widget.existing?['operator_id'];
   late String? machineId = widget.existing?['machine_id']?.toString();
   late String? programId = widget.existing?['program_id'];
+  late DateTime startsAt =
+      DateTime.tryParse('${widget.existing?['scheduled_start']}') ??
+      _clockInstant(TimeOfDay.fromDateTime(indiaTime(DateTime.now())));
+  late DateTime? endsAt = DateTime.tryParse(
+    '${widget.existing?['scheduled_end']}',
+  );
   bool busy = false;
   String? error;
+  DateTime _clockInstant(TimeOfDay time, {DateTime? after}) {
+    final day = after == null ? widget.date : indiaTime(after);
+    var value = DateTime.utc(
+      day.year,
+      day.month,
+      day.day,
+      time.hour,
+      time.minute,
+    ).subtract(const Duration(hours: 5, minutes: 30));
+    if (widget.shift == Shift.night &&
+        (after == null ? time.hour < 12 : !value.isAfter(after))) {
+      value = value.add(const Duration(days: 1));
+    }
+    return value;
+  }
+
+  Future<void> _chooseTime(bool start) async {
+    final current = start
+        ? startsAt
+        : endsAt ?? startsAt.add(const Duration(hours: 1));
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(indiaTime(current)),
+      helpText: start
+          ? 'Assignment Start Time (IST)'
+          : 'Assignment End Time (IST)',
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: false),
+        child: child!,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (start) {
+        startsAt = _clockInstant(picked);
+        if (endsAt != null) {
+          endsAt = _clockInstant(
+            TimeOfDay.fromDateTime(indiaTime(endsAt!)),
+            after: startsAt,
+          );
+        }
+      } else {
+        endsAt = _clockInstant(picked, after: startsAt);
+      }
+      error = null;
+    });
+  }
+
   Future<void> save() async {
-    if (busy || operatorId == null || machineId == null || programId == null) {
+    if (busy ||
+        operatorId == null ||
+        machineId == null ||
+        programId == null ||
+        endsAt == null ||
+        !endsAt!.isAfter(startsAt)) {
       return;
     }
     setState(() {
@@ -1086,6 +1369,8 @@ class _AssignmentFormState extends State<_AssignmentForm> {
         date: widget.date,
         shift: widget.shift,
         assignmentId: widget.existing?['id'],
+        startsAt: startsAt,
+        endsAt: endsAt,
       );
       if (!mounted) return;
       widget.onSaved();
@@ -1107,16 +1392,8 @@ class _AssignmentFormState extends State<_AssignmentForm> {
 
   @override
   Widget build(BuildContext context) {
-    final assigned = {
-      for (final row in rows(widget.data['assignments']))
-        if (row['ended_at'] == null && row['id'] != widget.existing?['id'])
-          row['machine_id'],
-    };
-    final machines =
-        rows(
-            widget.data['machines'],
-          ).where((row) => !assigned.contains(row['id'])).toList()
-          ..sort(compareMachineDias);
+    final machines = rows(widget.data['machines']).toList()
+      ..sort(compareMachineDias);
     final machine = machines
         .where((row) => row['id'].toString() == machineId)
         .firstOrNull;
@@ -1129,6 +1406,27 @@ class _AssignmentFormState extends State<_AssignmentForm> {
         )
         .toList();
     final selected = programs.where((row) => _id(row) == programId).firstOrNull;
+    final endValid =
+        endsAt != null &&
+        endsAt!.isAfter(startsAt) &&
+        endsAt!.isAfter(DateTime.now());
+    final overlaps =
+        endValid &&
+        rows(widget.data['reservations'] ?? widget.data['assignments']).any((
+          row,
+        ) {
+          if (row['id'] == widget.existing?['id'] ||
+              row['machine_id']?.toString() != machineId ||
+              row['ended_at'] != null) {
+            return false;
+          }
+          final first = DateTime.tryParse('${row['scheduled_start']}');
+          final last = DateTime.tryParse('${row['scheduled_end']}');
+          return first != null &&
+              last != null &&
+              startsAt.isBefore(last) &&
+              first.isBefore(endsAt!);
+        });
     final body = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1175,6 +1473,34 @@ class _AssignmentFormState extends State<_AssignmentForm> {
         if (machine != null && programs.isEmpty)
           const Text('No eligible job programs for this DIA.'),
         if (selected != null) _jobDetails(selected),
+        OutlinedButton.icon(
+          key: const ValueKey('assignment-start-time'),
+          onPressed: busy ? null : () => _chooseTime(true),
+          icon: const Icon(Icons.schedule),
+          label: Text(
+            'Start Time · ${_sessionTime(startsAt.toIso8601String())}',
+            textAlign: TextAlign.center,
+          ),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('assignment-end-time'),
+          onPressed: busy ? null : () => _chooseTime(false),
+          icon: const Icon(Icons.schedule),
+          label: Text(
+            endsAt == null
+                ? 'End Time · Required'
+                : 'End Time · ${_sessionTime(endsAt!.toIso8601String())}',
+            textAlign: TextAlign.center,
+          ),
+        ),
+        if (endsAt != null && !endValid)
+          const Text(
+            'End time must be later than start time and must not have passed.',
+          ),
+        if (overlaps)
+          const Text(
+            'This machine is already reserved during the selected time interval.',
+          ),
         if (error != null)
           Text(
             error!,
@@ -1182,7 +1508,12 @@ class _AssignmentFormState extends State<_AssignmentForm> {
           ),
         FilledButton(
           onPressed:
-              busy || operatorId == null || machine == null || selected == null
+              busy ||
+                  operatorId == null ||
+                  machine == null ||
+                  selected == null ||
+                  !endValid ||
+                  overlaps
               ? null
               : save,
           child: Text(busy ? 'Saving…' : 'Assign Machine & Job'),
@@ -1198,6 +1529,31 @@ class _AssignmentFormState extends State<_AssignmentForm> {
               child: SingleChildScrollView(child: body),
             ),
             actions: [
+              TextButton(
+                onPressed: busy || widget.existing == null
+                    ? null
+                    : () async {
+                        setState(() => busy = true);
+                        try {
+                          await widget.operations.endOperatorAssignment(
+                            _id(widget.existing!),
+                          );
+                          if (!context.mounted) {
+                            return;
+                          }
+                          widget.onSaved();
+                          Navigator.pop(context);
+                        } catch (failure) {
+                          if (mounted) {
+                            setState(() {
+                              busy = false;
+                              error = friendlyError(failure);
+                            });
+                          }
+                        }
+                      },
+                child: const Text('End Session'),
+              ),
               TextButton(
                 onPressed: busy ? null : () => Navigator.pop(context),
                 child: const Text('Close'),

@@ -15,6 +15,9 @@ List<Widget> _approvalFields(RowData submission) => [
     ('Party Name', submission['party']),
     ('Production Date', dbDateLabel(_date(submission))),
     ('Shift', _shift(submission)),
+    ('Assignment Start Time', _sessionTime(submission['scheduled_start'])),
+    if (submission['ended_at'] != null)
+      ('Actual End Time', _sessionTime(submission['ended_at'])),
     (
       'Total Rolls',
       submission['total_rolls'] ?? rows(submission['rolls']).length,
@@ -58,12 +61,17 @@ Future<void> _approvalDetails(
           children: [
             ..._approvalFields(submission),
             _table(
-              ['Roll Number', 'Weight (kg)'],
+              ['Roll Number', 'Weight (kg)', 'Added Time'],
               [
                 for (final roll in rows(submission['rolls']))
                   [
                     Text('${roll['roll_number']}'),
                     Text(kg(grams(roll['weight_kg']))),
+                    Text(
+                      roll['created_at'] == null
+                          ? 'Not recorded'
+                          : dbTimeLabel(roll['created_at']),
+                    ),
                   ],
               ],
             ),
@@ -86,7 +94,7 @@ Future<void> _approvalDetails(
                   review['before_rolls'] ?? review['old_rolls'],
                 ).isNotEmpty)
                   _table(
-                    ['Original Roll', 'Weight (kg)'],
+                    ['Original Roll', 'Weight (kg)', 'Added Time'],
                     [
                       for (final roll in rows(
                         review['before_rolls'] ?? review['old_rolls'],
@@ -94,6 +102,11 @@ Future<void> _approvalDetails(
                         [
                           Text('${roll['roll_number']}'),
                           Text(kg(grams(roll['weight_kg']))),
+                          Text(
+                            roll['created_at'] == null
+                                ? 'Not recorded'
+                                : dbTimeLabel(roll['created_at']),
+                          ),
                         ],
                     ],
                   ),
@@ -101,7 +114,7 @@ Future<void> _approvalDetails(
                   review['after_rolls'] ?? review['new_rolls'],
                 ).isNotEmpty)
                   _table(
-                    ['Corrected Roll', 'Weight (kg)'],
+                    ['Corrected Roll', 'Weight (kg)', 'Added Time'],
                     [
                       for (final roll in rows(
                         review['after_rolls'] ?? review['new_rolls'],
@@ -109,6 +122,11 @@ Future<void> _approvalDetails(
                         [
                           Text('${roll['roll_number']}'),
                           Text(kg(grams(roll['weight_kg']))),
+                          Text(
+                            roll['created_at'] == null
+                                ? 'Not recorded'
+                                : dbTimeLabel(roll['created_at']),
+                          ),
                         ],
                     ],
                   ),
@@ -419,7 +437,7 @@ Future<void> _workDetails(
               '${dbDateLabel(_date(assignment))} · ${_shift(assignment)} Shift',
             ),
             _table(
-              ['Roll Number', 'Weight (kg)'],
+              ['Roll Number', 'Weight (kg)', 'Added Time'],
               [
                 for (final roll in rows(
                   data['rolls'],
@@ -427,11 +445,22 @@ Future<void> _workDetails(
                   [
                     Text('${roll['roll_number']}'),
                     Text(kg(grams(roll['weight_kg']))),
+                    Text(
+                      roll['created_at'] == null
+                          ? 'Not recorded'
+                          : dbTimeLabel(roll['created_at']),
+                    ),
                   ],
               ],
             ),
             Text(
               'Approved Production Quantity: ${kg(grams(assignment['approved_kg']))} kg',
+            ),
+            Text(
+              'Submitted Production: ${kg(grams(assignment['submitted_kg']))} kg',
+            ),
+            Text(
+              'Total Roll Weight: ${kg(_weight(rows(data['rolls']).where((r) => r['assignment_id'] == _id(assignment))))} kg',
             ),
             for (final submission in rows(data['submissions']).where(
               (row) =>

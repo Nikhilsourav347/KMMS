@@ -43,6 +43,7 @@ void main() {
         Future<void> show(Widget screen) async {
           await tester.pumpWidget(
             ProviderScope(
+              key: UniqueKey(),
               overrides: [millDataProvider.overrideWithValue(store)],
               child: RepaintBoundary(
                 key: captureKey,
@@ -192,6 +193,36 @@ void main() {
         await tester.pumpAndSettle();
         await capture('operator-rolls');
         expect(find.text('25.125'), findsOneWidget);
+        await tap('Submit for Manager Approval');
+        await store.auth.signIn(
+          'manager@example.invalid',
+          'LocalManager!2026',
+          role: StaffRole.manager,
+        );
+        await show(
+          const Scaffold(
+            body: OperatorManagementScreen(role: StaffRole.manager),
+          ),
+        );
+        await tap('Production Approvals');
+        expect(
+          find.text('Cumulative Production Before Approval'),
+          findsOneWidget,
+        );
+        await capture('session-approval');
+        await tap('View Roll Details');
+        await capture('session-roll-details');
+        await store.auth.signIn(
+          'admin@example.invalid',
+          'LocalAdmin!2026',
+          role: StaffRole.admin,
+        );
+        await show(
+          const Scaffold(body: OperatorManagementScreen(role: StaffRole.admin)),
+        );
+        expect(find.text('Live Operator Assignments'), findsOneWidget);
+        expect(find.text('End Session'), findsNothing);
+        await capture('admin-live-operators');
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();

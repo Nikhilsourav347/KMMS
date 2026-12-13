@@ -23,8 +23,8 @@ insert into public.production_entries(program_id,production_date,shift,quantity_
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub','a0200000-0000-4000-8000-000000000002',true);
-select set_config('approval.qa_assignment',public.ukm_assign_operator('a0200000-0000-4000-8000-000000000003',
-  32020::smallint,'b0200000-0000-4000-8000-000000000004','2000-01-01','morning')::text,true);
+select set_config('approval.qa_assignment',public.ukm_schedule_operator_assignment('a0200000-0000-4000-8000-000000000003',
+  32020::smallint,'b0200000-0000-4000-8000-000000000004','2000-01-01','morning',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours')::text,true);
 select set_config('request.jwt.claim.sub','a0200000-0000-4000-8000-000000000003',true);
 select public.ukm_save_roll(current_setting('approval.qa_assignment')::uuid,null,25.5,null);
 select public.ukm_save_roll(current_setting('approval.qa_assignment')::uuid,null,26,null);

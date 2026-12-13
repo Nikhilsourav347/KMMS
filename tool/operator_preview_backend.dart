@@ -286,6 +286,22 @@ class LocalOperatorPreview
       'machine_name': machine['name'],
       'dia': machineDiaValue(machine),
       'approved_kg': kg(approved),
+      'current_ordered_kg': program['ordered_kg'],
+      'mobile': operator['phone'],
+      'active': _sessionActive(row) && operator['enabled'] != false,
+      'machine_running': machine['running'] == true,
+      'total_rolls': _rows(
+        'rolls',
+      ).where((r) => r['assignment_id'] == row['id']).length,
+      'submitted_kg': kg(
+        _rows('submissions')
+            .where(
+              (s) =>
+                  s['assignment_id'] == row['id'] &&
+                  ['submitted', 'approved'].contains(s['state']),
+            )
+            .fold<int>(0, (sum, s) => sum + grams(s['weight_kg'])),
+      ),
     };
   }
 
@@ -293,6 +309,7 @@ class LocalOperatorPreview
   Future<RowData> operatorWorkspace({DateTime? date, Shift? shift}) async {
     final operator = auth.currentStaff?.role == StaffRole.operator;
     if (!operator) _staff();
+    await _expireSessions();
     final own = operator ? _operatorId : null;
     final assignments = _rows('assignments')
         .where(
@@ -304,6 +321,11 @@ class LocalOperatorPreview
         .toList();
     final ids = assignments.map((row) => row['id']).toSet();
     return {
+      'server_now': _version(),
+      'reservations': [
+        for (final row in _rows('assignments'))
+          if (row['ended_at'] == null) {...row},
+      ],
       'operators': [
         for (final row in _rows('operators'))
           if (own == null || row['id'] == own)
@@ -318,7 +340,9 @@ class LocalOperatorPreview
           if (ids.contains(row['assignment_id']))
             {
               ...row,
-              'editable': ['open', 'correction'].contains(row['state']),
+              'editable':
+                  ['open', 'correction'].contains(row['state']) &&
+                  _sessionActive(_get('assignments', row['assignment_id'])),
             },
       ],
       'submissions': [
@@ -469,8 +493,18 @@ class LocalOperatorPreview
     required DateTime date,
     required Shift shift,
     String? assignmentId,
+    DateTime? startsAt,
+    DateTime? endsAt,
   }) async {
     _manager();
+    await _expireSessions();
+    final start =
+        startsAt?.toUtc() ??
+        DateTime.now().toUtc().subtract(const Duration(seconds: 1));
+    final end = endsAt?.toUtc() ?? start.add(const Duration(hours: 4));
+    if (!end.isAfter(start) || !end.isAfter(DateTime.now())) {
+      throw const MillError('Select a later end time that has not passed.');
+    }
     if (_get('operators', operatorId)['enabled'] != true) {
       throw const MillError('This operator is inactive.');
     }
@@ -484,17 +518,17 @@ class LocalOperatorPreview
       (row) =>
           row['id'] != assignmentId &&
           row['machine_id'] == machineId &&
-          row['date'] == isoDate(date) &&
-          row['shift'] == shift.name &&
-          row['ended_at'] == null,
+          row['ended_at'] == null &&
+          DateTime.parse(row['scheduled_start'] as String).isBefore(end) &&
+          start.isBefore(DateTime.parse(row['scheduled_end'] as String)),
     )) {
       throw const MillError(
-        'This machine is already assigned for the selected date and shift.',
+        'This machine is already assigned during the selected time interval.',
       );
     }
     if (assignmentId != null) {
       final previous = _get('assignments', assignmentId);
-      previous['ended_at'] = _version();
+      _finishSession(previous, 'reassigned');
     }
     _rows('assignments').add({
       'id': _id('assignment'),
@@ -505,6 +539,9 @@ class LocalOperatorPreview
       'production_date': isoDate(date),
       'shift': shift.name,
       'ended_at': null,
+      'scheduled_start': start.toIso8601String(),
+      'scheduled_end': end.toIso8601String(),
+      'status': start.isAfter(DateTime.now()) ? 'scheduled' : 'active',
     });
     await _changed();
   }
@@ -512,7 +549,7 @@ class LocalOperatorPreview
   @override
   Future<void> endOperatorAssignment(String assignmentId) async {
     _manager();
-    _get('assignments', assignmentId)['ended_at'] = _version();
+    _finishSession(_get('assignments', assignmentId), 'manual');
     await _changed();
   }
 
@@ -522,9 +559,26 @@ class LocalOperatorPreview
     RowData? existing,
     required int weightGrams,
   }) async {
+    await _expireSessions();
     final assignment = _owned(assignmentId);
+    if (!_sessionActive(assignment)) {
+      throw const MillError('This assignment is not active.');
+    }
     if (weightGrams <= 0 || weightGrams >= 1000000000000) {
       throw const MillError('Enter a positive roll weight below 1 billion kg.');
+    }
+    final pendingWeight = _rows('rolls')
+        .where(
+          (row) =>
+              row['assignment_id'] == assignmentId &&
+              row['id'] != existing?['id'] &&
+              ['open', 'correction'].contains(row['state']),
+        )
+        .fold<int>(0, (sum, row) => sum + grams(row['weight_kg']));
+    if (pendingWeight + weightGrams >= 1000000000000) {
+      throw const MillError(
+        'Submit existing pending rolls before increasing their combined weight beyond the supported limit.',
+      );
     }
     if (existing == null) {
       if (assignment['ended_at'] != null ||
@@ -544,6 +598,7 @@ class LocalOperatorPreview
         'state': 'open',
         'submission_id': null,
         'updated_at': _version(),
+        'created_at': _version(),
       });
     } else {
       final row = _get('rolls', existing['id']);
@@ -561,7 +616,63 @@ class LocalOperatorPreview
 
   @override
   Future<void> submitRolls(String assignmentId) async {
-    _owned(assignmentId);
+    await _expireSessions();
+    if (!_sessionActive(_owned(assignmentId))) {
+      throw const MillError('This assignment is not active.');
+    }
+    if (!_rows('rolls').any(
+      (row) =>
+          row['assignment_id'] == assignmentId &&
+          ['open', 'correction'].contains(row['state']),
+    )) {
+      throw const MillError('There are no new rolls to submit.');
+    }
+    _submitPending(assignmentId);
+    await _changed();
+  }
+
+  bool _sessionActive(RowData assignment) =>
+      assignment['ended_at'] == null &&
+      assignment['scheduled_start'] != null &&
+      !DateTime.parse(
+        assignment['scheduled_start'] as String,
+      ).isAfter(DateTime.now()) &&
+      DateTime.parse(
+        assignment['scheduled_end'] as String,
+      ).isAfter(DateTime.now());
+
+  void _finishSession(RowData assignment, String method) {
+    if (assignment['ended_at'] != null) return;
+    _submitPending(assignment['id'] as String);
+    final end = DateTime.tryParse('${assignment['scheduled_end']}');
+    assignment.addAll({
+      'ended_at': end != null && !end.isAfter(DateTime.now())
+          ? end.toIso8601String()
+          : _version(),
+      'status': 'ended',
+      'end_method': end != null && !end.isAfter(DateTime.now())
+          ? 'expired'
+          : method,
+      'ended_by': auth.currentStaff?.role == StaffRole.manager
+          ? auth.currentStaff!.name
+          : null,
+    });
+  }
+
+  Future<void> _expireSessions() async {
+    var changed = false;
+    for (final assignment in _rows('assignments')) {
+      final end = DateTime.tryParse('${assignment['scheduled_end']}');
+      if (assignment['ended_at'] == null &&
+          (end == null || !end.isAfter(DateTime.now()))) {
+        _finishSession(assignment, end == null ? 'legacy' : 'expired');
+        changed = true;
+      }
+    }
+    if (changed) await _changed();
+  }
+
+  void _submitPending(String assignmentId) {
     final eligible = _rows('rolls')
         .where(
           (row) =>
@@ -569,9 +680,7 @@ class LocalOperatorPreview
               ['open', 'correction'].contains(row['state']),
         )
         .toList();
-    if (eligible.isEmpty) {
-      throw const MillError('There are no new rolls to submit.');
-    }
+    if (eligible.isEmpty) return;
     final id = _id('submission');
     final weight = eligible.fold(
       0,
@@ -592,7 +701,6 @@ class LocalOperatorPreview
     for (final row in eligible) {
       row.addAll({'submission_id': id, 'state': 'submitted'});
     }
-    await _changed();
   }
 
   @override
@@ -600,10 +708,25 @@ class LocalOperatorPreview
     required String submissionId,
     required bool approve,
     String message = '',
+    RowData? expectedSubmission,
+    int? expectedProduction,
   }) async {
     _manager();
     final submission = _get('submissions', submissionId);
     if (submission['state'] == 'approved' && approve) return;
+    if (approve &&
+        expectedProduction != null &&
+        (_produced(
+                  _get('assignments', submission['assignment_id'])['program_id']
+                      as String,
+                ) !=
+                expectedProduction ||
+            (submission['version'] ?? submission['reviewed_at']) !=
+                expectedSubmission?['version'])) {
+      throw const MillError(
+        'Official production changed. Review the latest quantities and approve again.',
+      );
+    }
     if (submission['state'] != 'submitted') {
       throw const MillError('This submission has already been reviewed.');
     }

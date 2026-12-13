@@ -31,12 +31,12 @@ begin
   if not exists(select from jsonb_array_elements(snapshot->'operators') o
     where o->>'phone'='9999901903' and o->>'login'='9999901901' and o->>'name'='QA Operator One Updated') then
     raise exception 'Operator profile update or stable login was not persisted.'; end if;
-  assignment := public.ukm_assign_operator('a0190000-0000-4000-8000-000000000003',32019::smallint,
-    'b0190000-0000-4000-8000-000000000004','2000-01-01','morning');
+  assignment := public.ukm_schedule_operator_assignment('a0190000-0000-4000-8000-000000000003',32019::smallint,
+    'b0190000-0000-4000-8000-000000000004','2000-01-01','morning',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours');
   perform set_config('operator.qa_assignment',assignment::text,true);
   begin
-    perform public.ukm_assign_operator('a0190000-0000-4000-8000-000000000004',32019::smallint,
-      'b0190000-0000-4000-8000-000000000004','2000-01-01','morning');
+    perform public.ukm_schedule_operator_assignment('a0190000-0000-4000-8000-000000000004',32019::smallint,
+      'b0190000-0000-4000-8000-000000000004','2000-01-01','morning',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours');
     raise exception 'Duplicate physical-machine assignment was accepted.';
   exception when raise_exception then
     if sqlerrm not like '%already assigned%' then raise; end if;
@@ -145,8 +145,8 @@ do $$ begin
     raise exception 'Approved rolls do not participate in the 90%% completion tolerance.'; end if;
   perform public.ukm_complete_program('b0190000-0000-4000-8000-000000000004',70,63.75,'Accepted final shortage.');
   begin
-    perform public.ukm_assign_operator('a0190000-0000-4000-8000-000000000004',32019::smallint,
-      'b0190000-0000-4000-8000-000000000004','2000-01-02','night');
+    perform public.ukm_schedule_operator_assignment('a0190000-0000-4000-8000-000000000004',32019::smallint,
+      'b0190000-0000-4000-8000-000000000004','2000-01-02','night',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours');
     raise exception 'Completed program could be assigned.';
   exception when raise_exception then if sqlerrm not like '%Completed programs%' then raise; end if; end;
 end $$;
@@ -165,15 +165,16 @@ do $$ begin
   exception when insufficient_privilege then null; end;
 end $$;
 select set_config('request.jwt.claim.sub','a0190000-0000-4000-8000-000000000002',true);
-select set_config('operator.qa_night',public.ukm_assign_operator('a0190000-0000-4000-8000-000000000003',32019::smallint,
- 'b0190000-0000-4000-8000-000000000005','2000-01-01','night')::text,true);
+select public.ukm_end_operator_assignment(current_setting('operator.qa_assignment')::uuid);
+select set_config('operator.qa_night',public.ukm_schedule_operator_assignment('a0190000-0000-4000-8000-000000000003',32019::smallint,
+ 'b0190000-0000-4000-8000-000000000005','2000-01-01','night',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours')::text,true);
 select set_config('request.jwt.claim.sub','a0190000-0000-4000-8000-000000000003',true);
 select public.ukm_save_roll(current_setting('operator.qa_night')::uuid,null,1.125,null);
 select set_config('request.jwt.claim.sub','a0190000-0000-4000-8000-000000000002',true);
 do $$ declare old_assignment uuid := current_setting('operator.qa_night')::uuid; replacement uuid;
 begin
-  replacement := public.ukm_assign_operator('a0190000-0000-4000-8000-000000000004',32019::smallint,
-    'b0190000-0000-4000-8000-000000000005','2000-01-01','night',old_assignment);
+  replacement := public.ukm_schedule_operator_assignment('a0190000-0000-4000-8000-000000000004',32019::smallint,
+    'b0190000-0000-4000-8000-000000000005','2000-01-01','night',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '4 hours',old_assignment);
   if replacement=old_assignment or not exists(select from public.ukm_operator_assignments
       where id=old_assignment and ended_at is not null and operator_id='a0190000-0000-4000-8000-000000000003')
     or not exists(select from public.ukm_operator_rolls where assignment_id=old_assignment and weight_kg=1.125) then

@@ -257,6 +257,7 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
   void _recordChanged(String table, PostgresChangePayload payload) {
     switch (table) {
       case 'daily_machine_status':
+        _changed([Dataset.operators]);
         final row = payload.newRecord;
         final id = row['machine_id'];
         final date = row['date'];
@@ -266,6 +267,7 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
           _machineStatusChanged();
         }
       case 'machine_status' || 'machine_status_history':
+        _changed([Dataset.operators]);
         _machineStatusChanged();
       case 'machines':
         _changed([Dataset.machines]);
@@ -347,11 +349,17 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
   Future<void> _mutate(
     String name,
     RowData parameters,
-    List<Dataset> datasets,
-  ) async {
-    await _rpc(name, parameters);
+    List<Dataset> datasets, {
+    bool requireResult = false,
+  }) async {
+    final result = await _rpc(name, parameters);
     _changed(datasets);
     if (datasets.contains(Dataset.machines)) _machineStatusChanged();
+    if (requireResult && result == null) {
+      throw const MillError(
+        'This assignment has ended. Its pending rolls were submitted for Manager approval.',
+      );
+    }
   }
 
   Future<List<RowData>> _pages(
@@ -887,8 +895,10 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
     required DateTime date,
     required Shift shift,
     String? assignmentId,
+    DateTime? startsAt,
+    DateTime? endsAt,
   }) => _mutate(
-    'ukm_assign_operator',
+    'ukm_schedule_operator_assignment',
     {
       'p_operator': operatorId,
       'p_machine': machineId,
@@ -896,6 +906,8 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
       'p_date': isoDate(date),
       'p_shift': shift.name,
       'p_assignment': assignmentId,
+      'p_start': startsAt?.toUtc().toIso8601String(),
+      'p_end': endsAt?.toUtc().toIso8601String(),
     },
     [Dataset.operators],
   );
@@ -921,6 +933,7 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
       'p_version': existing?['updated_at'],
     },
     [Dataset.operators],
+    requireResult: true,
   );
 
   @override
@@ -935,12 +948,21 @@ class SupabaseMill implements MillData, StaffOperations, OperatorOperations {
     required String submissionId,
     required bool approve,
     String message = '',
+    RowData? expectedSubmission,
+    int? expectedProduction,
   }) => _mutate(
-    'ukm_review_rolls',
+    approve && expectedProduction != null
+        ? 'ukm_approve_session_rolls'
+        : 'ukm_review_rolls',
     {
       'p_submission': submissionId,
-      'p_approve': approve,
-      'p_message': message.trim(),
+      if (approve && expectedProduction != null) ...{
+        'p_version': expectedSubmission?['version'],
+        'p_expected_production': kg(expectedProduction),
+      } else ...{
+        'p_approve': approve,
+        'p_message': message.trim(),
+      },
     },
     [Dataset.operators, Dataset.production, Dataset.jobs],
   );

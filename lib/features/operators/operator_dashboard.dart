@@ -45,6 +45,9 @@ class _OperatorDashboardState extends ConsumerState<OperatorDashboard> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final profile = rows(
+      ref.watch(_workspace((date: null, shift: null))).value?['operators'],
+    ).firstOrNull;
     return Scaffold(
       appBar: AppBar(
         title: const Row(
@@ -88,9 +91,17 @@ class _OperatorDashboardState extends ConsumerState<OperatorDashboard> {
                       ),
                     ),
                     Text(
-                      '${widget.staff.name} · ${widget.staff.role.label}',
+                      widget.staff.name,
                       style: const TextStyle(color: Colors.white, fontSize: 16),
                     ),
+                    if (profile?['phone'] != null)
+                      Text(
+                        '${profile!['phone']}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -187,25 +198,26 @@ class _OperatorProductionEntryState
             loadView(
               ref.watch(_workspace(scope)),
               (data) {
-                final assignments = rows(data['assignments']).toList()
-                  ..sort((left, right) {
-                    final diameter = compareDias(
-                      left['dia']?.toString(),
-                      right['dia']?.toString(),
-                      aIsRib: isRibMachine({
-                        ...left,
-                        'type': left['machine_type'],
-                      }),
-                      bIsRib: isRibMachine({
-                        ...right,
-                        'type': right['machine_type'],
-                      }),
-                    );
-                    if (diameter != 0) return diameter;
-                    return cellText(
-                      left['machine_name'],
-                    ).compareTo(cellText(right['machine_name']));
-                  });
+                final assignments =
+                    rows(data['assignments']).where(_active).toList()
+                      ..sort((left, right) {
+                        final diameter = compareDias(
+                          left['dia']?.toString(),
+                          right['dia']?.toString(),
+                          aIsRib: isRibMachine({
+                            ...left,
+                            'type': left['machine_type'],
+                          }),
+                          bIsRib: isRibMachine({
+                            ...right,
+                            'type': right['machine_type'],
+                          }),
+                        );
+                        if (diameter != 0) return diameter;
+                        return cellText(
+                          left['machine_name'],
+                        ).compareTo(cellText(right['machine_name']));
+                      });
                 final selected = assignments
                     .where((row) => _id(row) == assignmentId)
                     .firstOrNull;
@@ -232,9 +244,7 @@ class _OperatorProductionEntryState
                           if (assignments.isEmpty)
                             const Padding(
                               padding: EdgeInsets.all(12),
-                              child: Text(
-                                'No machines assigned for this date and shift.',
-                              ),
+                              child: Text('No active machine assignments.'),
                             ),
                           for (final assignment in assignments)
                             Padding(
@@ -430,8 +440,7 @@ class _OperatorRollProductionState
               right['roll_number'] as int,
             ),
           );
-    final active =
-        assignment['ended_at'] == null && assignment['completed'] != true;
+    final active = _active(assignment) && assignment['completed'] != true;
     final corrections = rows(widget.data['submissions'])
         .where(
           (row) =>
@@ -469,7 +478,8 @@ class _OperatorRollProductionState
             columnWidths: const {
               0: FlexColumnWidth(.8),
               1: FlexColumnWidth(1.4),
-              2: FlexColumnWidth(1),
+              2: FlexColumnWidth(1.4),
+              3: FlexColumnWidth(1),
             },
             border: TableBorder(
               horizontalInside: BorderSide(
@@ -482,7 +492,12 @@ class _OperatorRollProductionState
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 ),
                 children: [
-                  for (final label in ['Roll No.', 'Weight (kg)', 'Edit'])
+                  for (final label in [
+                    'Roll No.',
+                    'Weight (kg)',
+                    'Time',
+                    'Edit',
+                  ])
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
@@ -513,9 +528,22 @@ class _OperatorRollProductionState
                         textAlign: TextAlign.center,
                       ),
                     ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 8,
+                      ),
+                      child: Text(
+                        _rollTime(roll),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
                     _editable(roll)
                         ? TextButton(
-                            onPressed: busy ? null : () => _edit(rolls, roll),
+                            onPressed: busy || !active
+                                ? null
+                                : () => _edit(rolls, roll),
                             child: const Text('Edit'),
                           )
                         : const SizedBox(height: 44),
@@ -529,7 +557,7 @@ class _OperatorRollProductionState
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         FilledButton(
-          onPressed: busy || !rolls.any(_editable) ? null : _submit,
+          onPressed: busy || !active || !rolls.any(_editable) ? null : _submit,
           child: const Text(
             'Submit for Manager Approval',
             textAlign: TextAlign.center,

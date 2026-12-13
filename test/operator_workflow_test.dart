@@ -387,6 +387,20 @@ void main() {
         '368 · ARK Garments (sample) · Program 1 · Single Jersey',
       );
       expect(find.text('Ordered Quantity: 1600 kg'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Assign Machine & Job'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('assignment-end-time')),
+      );
+      await tester.tap(find.byKey(const ValueKey('assignment-end-time')));
+      await tester.pumpAndSettle();
+      await tap(tester, 'OK');
       await tap(tester, 'Assign Machine & Job');
       final data = await store.operatorWorkspace(date: date);
       expect(
@@ -477,8 +491,12 @@ void main() {
       );
       await tap(tester, 'Production Approvals');
       expect(find.text('Awaiting Approval: 1'), findsOneWidget);
-      expect(find.text('Previously Recorded Production: 0 kg'), findsOneWidget);
-      expect(find.text('Production After Approval: 25.5 kg'), findsOneWidget);
+      expect(
+        find.text('Cumulative Production Before Approval'),
+        findsOneWidget,
+      );
+      expect(find.text('Cumulative Production After Approval'), findsOneWidget);
+      expect(find.text('View Roll Details'), findsOneWidget);
       await tap(tester, 'Request Correction');
       await tester.enterText(
         field('Correction message'),
@@ -515,6 +533,7 @@ void main() {
         findsOneWidget,
       );
       await tap(tester, 'Approve Production');
+      await tap(tester, 'Confirm Approval');
       expect(find.text('Awaiting Approval: 0'), findsOneWidget);
       expect(find.text('Production Approved Successfully'), findsOneWidget);
       expect(find.text('Approved Production: 25.75 kg'), findsOneWidget);
@@ -529,20 +548,22 @@ void main() {
         tester,
         const Scaffold(body: OperatorManagementScreen(role: StaffRole.admin)),
       );
-      expect(find.text('Approved Production'), findsOneWidget);
-      expect(find.text('25.75 kg'), findsOneWidget);
+      expect(find.text('Live Operator Assignments'), findsOneWidget);
+      expect(find.text('Stopped'), findsOneWidget);
       expect(find.text('Add Operator'), findsNothing);
       expect(find.text('Assign Machine & Job'), findsNothing);
       expect(find.text('Approve Production'), findsNothing);
       expect(find.text('Request Correction'), findsNothing);
       expect(find.byType(PopupMenuButton<String>), findsNothing);
-      await tap(tester, 'View Details');
+      await tap(tester, 'Sample Operator');
       expect(find.text('Mobile Number: 9876543210'), findsOneWidget);
       expect(
         find.text('Additional Details: Isolated review record'),
         findsOneWidget,
       );
       expect(find.text('Job Number: 368'), findsOneWidget);
+      await tap(tester, 'View Work History');
+      await tap(tester, 'View Details');
       expect(
         find.text('Approved Production Quantity: 25.75 kg'),
         findsOneWidget,
@@ -634,24 +655,39 @@ void main() {
     },
   );
 
-  test('physical machine assignment is unique per date and shift', () async {
-    final one = await create();
-    final two = await create('Second Operator', '9876543211');
-    await assign(one);
-    await expectLater(assign(two), throwsA(isA<MillError>()));
-    await assign(one, machine: 2, program: 'local-program-30');
-    await assign(two, shift: Shift.night);
-    final assignments = rows((await workspace())['assignments']);
-    expect(assignments, hasLength(3));
-    expect(
-      assignments.where((row) => row['operator_id'] == one['operator_id']),
-      hasLength(2),
-    );
-    await expectLater(
-      assign(two, machine: 3, program: 'local-program-26'),
-      throwsA(isA<MillError>()),
-    );
-  });
+  test(
+    'physical machine intervals cannot overlap even across shifts',
+    () async {
+      final one = await create();
+      final two = await create('Second Operator', '9876543211');
+      await assign(one);
+      await expectLater(assign(two), throwsA(isA<MillError>()));
+      await assign(one, machine: 2, program: 'local-program-30');
+      await expectLater(
+        assign(two, shift: Shift.night),
+        throwsA(isA<MillError>()),
+      );
+      await store.assignOperator(
+        operatorId: two['operator_id'] as String,
+        machineId: 1,
+        programId: 'local-program-26',
+        date: date,
+        shift: Shift.night,
+        startsAt: DateTime.now().toUtc().add(const Duration(hours: 5)),
+        endsAt: DateTime.now().toUtc().add(const Duration(hours: 6)),
+      );
+      final assignments = rows((await workspace())['assignments']);
+      expect(assignments, hasLength(3));
+      expect(
+        assignments.where((row) => row['operator_id'] == one['operator_id']),
+        hasLength(2),
+      );
+      await expectLater(
+        assign(two, machine: 3, program: 'local-program-26'),
+        throwsA(isA<MillError>()),
+      );
+    },
+  );
 
   test(
     'operator access is scoped to their assignments and roll identities',
