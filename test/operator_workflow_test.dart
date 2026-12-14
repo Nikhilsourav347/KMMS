@@ -403,7 +403,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('assignment-end-time')));
       await tester.pumpAndSettle();
-      await tap(tester, 'OK');
+      await tap(tester, 'Set Time');
       await tap(tester, 'Assign Machine & Job');
       final data = await store.operatorWorkspace(date: date);
       expect(

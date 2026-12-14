@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoPicker;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,149 +70,253 @@ void main() {
   Future<void> chooseTime(
     WidgetTester tester,
     String key,
-    TimeOfDay time,
-  ) async {
+    TimeOfDay time, {
+    int daysFromInitial = 0,
+  }) async {
     final target = find.byKey(ValueKey(key));
     await tester.ensureVisible(target);
     await tester.tap(target);
     await tester.pumpAndSettle();
-    Navigator.of(tester.element(find.byType(TimePickerDialog))).pop(time);
+    final hours = tester
+        .widget<CupertinoPicker>(
+          find.byKey(const ValueKey('assignment-time-hours')),
+        )
+        .scrollController!;
+    final minutes = tester
+        .widget<CupertinoPicker>(
+          find.byKey(const ValueKey('assignment-time-minutes')),
+        )
+        .scrollController!;
+    hours.jumpToItem(
+      hours.initialItem -
+          hours.initialItem % 24 +
+          time.hour +
+          daysFromInitial * 24,
+    );
+    minutes.jumpToItem(time.minute);
+    await tester.pumpAndSettle();
+    await tap(tester, 'Set Time');
+  }
+
+  Future<void> readyAssignment(
+    WidgetTester tester, {
+    Shift shift = Shift.morning,
+  }) async {
+    await show(tester, const OperatorManagementScreen(role: StaffRole.manager));
+    tester
+        .widget<DateField>(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is DateField && widget.label == 'Production Date',
+          ),
+        )
+        .onChanged!(indiaToday().add(const Duration(days: 1)));
+    await tester.pumpAndSettle();
+    await tap(tester, shift.label);
+    await tap(tester, 'Select Operator');
+    await tap(tester, 'Session Operator');
+    await tap(tester, 'Select Machine / DIA');
+    await tap(tester, 'DIA 26 · Machine 01');
+    await tap(tester, 'Select Job Number');
+    await tap(
+      tester,
+      '368 · ARK Garments (sample) · Program 1 · Single Jersey',
+    );
+  }
+
+  Future<void> clear(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   }
 
   testWidgets(
-    'Manager can edit IST start and schedule a required overnight end',
+    'Assignment has only two time fields and defaults Start Time to current IST',
     (tester) async {
+      final before = indiaTime(DateTime.now());
       await show(
         tester,
         const OperatorManagementScreen(role: StaffRole.manager),
       );
-      final tomorrow = indiaToday().add(const Duration(days: 1));
-      tester
-          .widget<DateField>(
-            find.byWidgetPredicate(
-              (widget) =>
-                  widget is DateField && widget.label == 'Production Date',
-            ),
-          )
-          .onChanged!(tomorrow);
-      await tester.pumpAndSettle();
-      await tap(tester, 'Night');
+      expect(find.byKey(const ValueKey('assignment-start-date')), findsNothing);
+      expect(find.byKey(const ValueKey('assignment-end-date')), findsNothing);
       expect(
-        tester
-            .widget<DateField>(
-              find.byKey(const ValueKey('assignment-start-date')),
-            )
-            .value,
-        indiaToday(),
+        find.byKey(const ValueKey('assignment-start-time')),
+        findsOneWidget,
       );
-      tester
-          .widget<DateField>(
-            find.byKey(const ValueKey('assignment-start-date')),
-          )
-          .onChanged!(tomorrow);
-      await tester.pumpAndSettle();
-      final startText = find.textContaining('Start Time ·');
-      expect(startText, findsOneWidget);
       expect(find.text('End Time · Required'), findsOneWidget);
-      await tap(tester, 'Select Operator');
-      await tap(tester, 'Session Operator');
-      await tap(tester, 'Select Machine / DIA');
-      await tap(tester, 'DIA 26 · Machine 01');
-      await tap(tester, 'Select Job Number');
-      await tap(
-        tester,
-        '368 · ARK Garments (sample) · Program 1 · Single Jersey',
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('assignment-start-time')),
       );
-      expect(
-        tester
-            .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Assign Machine & Job'),
-            )
-            .onPressed,
-        isNull,
-      );
+      await tester.tap(find.byKey(const ValueKey('assignment-start-time')));
+      await tester.pumpAndSettle();
+      final after = indiaTime(DateTime.now());
+      final hours = tester
+          .widget<CupertinoPicker>(
+            find.byKey(const ValueKey('assignment-time-hours')),
+          )
+          .scrollController!;
+      final minutes = tester
+          .widget<CupertinoPicker>(
+            find.byKey(const ValueKey('assignment-time-minutes')),
+          )
+          .scrollController!;
+      expect(hours.initialItem % 24, anyOf(before.hour, after.hour));
+      expect(minutes.initialItem, anyOf(before.minute, after.minute));
+      await tap(tester, 'Cancel');
+      expect(find.text('End Time · Required'), findsOneWidget);
+      await clear(tester);
+    },
+  );
+
+  testWidgets(
+    'Day assignment saves same-day timestamps and retains production date and shift',
+    (tester) async {
+      await readyAssignment(tester);
       await chooseTime(
         tester,
         'assignment-start-time',
-        const TimeOfDay(hour: 23, minute: 30),
+        const TimeOfDay(hour: 9, minute: 30),
+        daysFromInitial: 1,
       );
       await chooseTime(
         tester,
         'assignment-end-time',
-        const TimeOfDay(hour: 2, minute: 0),
+        const TimeOfDay(hour: 21, minute: 0),
       );
-      expect(find.textContaining('11:30 PM'), findsOneWidget);
-      expect(find.textContaining('2:00 AM'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('assignment-end-time')),
+          matching: find.text('Next Day (+1 Day)'),
+        ),
+        findsNothing,
+      );
       await tap(tester, 'Assign Machine & Job');
       final assignment = rows(
         (await store.operatorWorkspace())['assignments'],
       ).single;
       final first = DateTime.parse(assignment['scheduled_start'] as String),
           last = DateTime.parse(assignment['scheduled_end'] as String);
-      expect(last.difference(first), const Duration(hours: 2, minutes: 30));
+      expect(last.difference(first), const Duration(hours: 11, minutes: 30));
+      expect(plainDate(indiaTime(last)), plainDate(indiaTime(first)));
       expect(
-        indiaTime(last).day,
-        indiaTime(first.add(const Duration(days: 1))).day,
+        assignment['date'],
+        isoDate(indiaToday().add(const Duration(days: 1))),
       );
-      expect(assignment['active'], isFalse);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      expect(assignment['shift'], Shift.morning.name);
+      expect(assignment['active'], false);
+      await clear(tester);
     },
   );
+
   testWidgets(
-    'Day assignment suggests a next-day end and preserves production date and shift',
+    'Night assignment scrolls through midnight and shows Next Day without date fields',
     (tester) async {
-      await show(
-        tester,
-        const OperatorManagementScreen(role: StaffRole.manager),
-      );
-      final tomorrow = indiaToday().add(const Duration(days: 1));
-      tester
-          .widget<DateField>(
-            find.byWidgetPredicate(
-              (widget) =>
-                  widget is DateField && widget.label == 'Production Date',
-            ),
-          )
-          .onChanged!(tomorrow);
-      await tester.pumpAndSettle();
-      await tap(tester, 'Day');
-      tester
-          .widget<DateField>(
-            find.byKey(const ValueKey('assignment-start-date')),
-          )
-          .onChanged!(tomorrow);
-      await tester.pumpAndSettle();
-      await tap(tester, 'Select Operator');
-      await tap(tester, 'Session Operator');
-      await tap(tester, 'Select Machine / DIA');
-      await tap(tester, 'DIA 26 · Machine 01');
-      await tap(tester, 'Select Job Number');
-      await tap(
-        tester,
-        '368 · ARK Garments (sample) · Program 1 · Single Jersey',
-      );
+      await readyAssignment(tester, shift: Shift.night);
       await chooseTime(
         tester,
         'assignment-start-time',
         const TimeOfDay(hour: 21, minute: 0),
+        daysFromInitial: 1,
       );
       await chooseTime(
         tester,
         'assignment-end-time',
         const TimeOfDay(hour: 9, minute: 30),
+        daysFromInitial: 1,
       );
-      expect(find.text('Overnight Assignment?'), findsOneWidget);
-      await tap(tester, 'Use Next Day');
+      expect(find.text('Overnight Assignment?'), findsNothing);
       expect(
-        tester
-            .widget<DateField>(
-              find.byKey(const ValueKey('assignment-end-date')),
-            )
-            .value,
-        tomorrow.add(const Duration(days: 1)),
+        find.descendant(
+          of: find.byKey(const ValueKey('assignment-end-time')),
+          matching: find.text('Next Day (+1 Day)'),
+        ),
+        findsOneWidget,
       );
+      await tap(tester, 'Assign Machine & Job');
+      final assignment = rows(
+        (await store.operatorWorkspace())['assignments'],
+      ).single;
+      final first = DateTime.parse(assignment['scheduled_start'] as String),
+          last = DateTime.parse(assignment['scheduled_end'] as String);
+      expect(last.difference(first), const Duration(hours: 12, minutes: 30));
+      expect(
+        plainDate(indiaTime(last)),
+        plainDate(indiaTime(first)).add(const Duration(days: 1)),
+      );
+      expect(
+        assignment['date'],
+        isoDate(indiaToday().add(const Duration(days: 1))),
+      );
+      expect(assignment['shift'], Shift.night.name);
+      await clear(tester);
+    },
+  );
+
+  testWidgets(
+    '12-hour scrolling changes AM/PM and each full 24-hour rotation advances one day',
+    (tester) async {
+      await readyAssignment(tester);
+      await chooseTime(
+        tester,
+        'assignment-start-time',
+        const TimeOfDay(hour: 9, minute: 0),
+        daysFromInitial: 1,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('assignment-end-time')),
+      );
+      await tester.tap(find.byKey(const ValueKey('assignment-end-time')));
+      await tester.pumpAndSettle();
+      final hours = tester
+          .widget<CupertinoPicker>(
+            find.byKey(const ValueKey('assignment-time-hours')),
+          )
+          .scrollController!;
+      final minutes = tester
+          .widget<CupertinoPicker>(
+            find.byKey(const ValueKey('assignment-time-minutes')),
+          )
+          .scrollController!;
+      final base = hours.initialItem - hours.initialItem % 24;
+      final dialog = find.byType(AlertDialog);
+      hours.jumpToItem(base + 9);
+      minutes.jumpToItem(30);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: dialog, matching: find.text('09:30 AM')),
+        findsOneWidget,
+      );
+      hours.jumpToItem(base + 21);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: dialog, matching: find.text('09:30 PM')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Next Day (+1 Day)')),
+        findsNothing,
+      );
+      hours.jumpToItem(base + 33);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: dialog, matching: find.text('09:30 AM')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Next Day (+1 Day)')),
+        findsOneWidget,
+      );
+      hours.jumpToItem(base + 57);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: dialog, matching: find.text('09:30 AM')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('+2 Days')),
+        findsOneWidget,
+      );
+      await tap(tester, 'Set Time');
       await tap(tester, 'Assign Machine & Job');
       final assignment = rows(
         (await store.operatorWorkspace())['assignments'],
@@ -220,15 +325,51 @@ void main() {
         DateTime.parse(
           assignment['scheduled_end'] as String,
         ).difference(DateTime.parse(assignment['scheduled_start'] as String)),
-        const Duration(hours: 12, minutes: 30),
+        const Duration(hours: 48, minutes: 30),
       );
-      expect(assignment['date'], isoDate(tomorrow));
-      expect(assignment['shift'], Shift.morning.name);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await clear(tester);
     },
   );
 
+  testWidgets(
+    'End time must be later than Start Time and cancellation preserves the form',
+    (tester) async {
+      await readyAssignment(tester);
+      await chooseTime(
+        tester,
+        'assignment-start-time',
+        const TimeOfDay(hour: 21, minute: 0),
+        daysFromInitial: 1,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('assignment-end-time')),
+      );
+      await tester.tap(find.byKey(const ValueKey('assignment-end-time')));
+      await tester.pumpAndSettle();
+      final hours = tester
+          .widget<CupertinoPicker>(
+            find.byKey(const ValueKey('assignment-time-hours')),
+          )
+          .scrollController!;
+      final base = hours.initialItem - hours.initialItem % 24;
+      for (final hour in [20, 21]) {
+        hours.jumpToItem(base + hour);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('assignment-time-confirm')),
+              )
+              .onPressed,
+          isNull,
+        );
+      }
+      await tap(tester, 'Cancel');
+      expect(find.text('End Time · Required'), findsOneWidget);
+      expect(rows((await store.operatorWorkspace())['assignments']), isEmpty);
+      await clear(tester);
+    },
+  );
   testWidgets(
     'Manager sees unsent rolls and edits live in a read-only assignment monitor',
     (tester) async {

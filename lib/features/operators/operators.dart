@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:convert' show utf8;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart'
+    show CupertinoPicker, CupertinoPickerDefaultSelectionOverlay;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -1439,6 +1441,185 @@ class _OperatorSections extends StatelessWidget {
   );
 }
 
+Widget _assignmentDayIndicator(DateTime base, DateTime selected) => Builder(
+  builder: (context) {
+    final first = indiaTime(base), last = indiaTime(selected);
+    final days = DateTime.utc(
+      last.year,
+      last.month,
+      last.day,
+    ).difference(DateTime.utc(first.year, first.month, first.day)).inDays;
+    if (days <= 0) return const SizedBox.shrink();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        child: Text(
+          days == 1 ? 'Next Day (+1 Day)' : '+$days Days',
+          style: Theme.of(context).textTheme.labelSmall,
+        ),
+      ),
+    );
+  },
+);
+
+class _AssignmentTimePicker extends StatefulWidget {
+  const _AssignmentTimePicker({required this.initial, this.after});
+  final DateTime initial;
+  final DateTime? after;
+  @override
+  State<_AssignmentTimePicker> createState() => _AssignmentTimePickerState();
+}
+
+class _AssignmentTimePickerState extends State<_AssignmentTimePicker> {
+  late DateTime selected;
+  late int hourIndex;
+  late final FixedExtentScrollController hours;
+  late final FixedExtentScrollController minutes;
+
+  @override
+  void initState() {
+    super.initState();
+    final local = indiaTime(widget.initial);
+    selected = DateTime.utc(
+      local.year,
+      local.month,
+      local.day,
+      local.hour,
+      local.minute,
+    ).subtract(const Duration(hours: 5, minutes: 30));
+    hourIndex = 24000 + local.hour;
+    hours = FixedExtentScrollController(initialItem: hourIndex);
+    minutes = FixedExtentScrollController(initialItem: local.minute);
+  }
+
+  @override
+  void dispose() {
+    hours.dispose();
+    minutes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final valid =
+        widget.after == null ||
+        (selected.isAfter(widget.after!) && selected.isAfter(DateTime.now()));
+    final textStyle = Theme.of(context).textTheme.titleLarge;
+    final overlay = CupertinoPickerDefaultSelectionOverlay(
+      background: Theme.of(context).colorScheme.primary.withValues(alpha: .08),
+    );
+    return AlertDialog(
+      title: Text(widget.after == null ? 'Start Time (IST)' : 'End Time (IST)'),
+      content: SizedBox(
+        width: 300,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  DateFormat('hh:mm a').format(indiaTime(selected)),
+                  style: textStyle,
+                ),
+                _assignmentDayIndicator(
+                  widget.after ?? widget.initial,
+                  selected,
+                ),
+              ],
+            ),
+            SizedBox(
+              height: 190,
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: CupertinoPicker.builder(
+                      key: const ValueKey('assignment-time-hours'),
+                      scrollController: hours,
+                      itemExtent: 44,
+                      selectionOverlay: overlay,
+                      onSelectedItemChanged: (index) => setState(() {
+                        // Preserve the signed hour delta: 12 changes AM/PM, 24 advances
+                        // one whole day. Modulo clock labels must not discard rotations.
+                        selected = selected.add(
+                          Duration(hours: index - hourIndex),
+                        );
+                        hourIndex = index;
+                      }),
+                      itemBuilder: (_, index) {
+                        final hour = index % 24;
+                        return Center(
+                          child: Text(
+                            '${(hour % 12 == 0 ? 12 : hour % 12).toString().padLeft(2, '0')} ${hour < 12 ? 'AM' : 'PM'}',
+                            style: textStyle,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Text(':', style: textStyle),
+                  Expanded(
+                    flex: 2,
+                    child: CupertinoPicker(
+                      key: const ValueKey('assignment-time-minutes'),
+                      scrollController: minutes,
+                      itemExtent: 44,
+                      looping: true,
+                      selectionOverlay: overlay,
+                      onSelectedItemChanged: (minute) => setState(() {
+                        selected = selected.add(
+                          Duration(
+                            minutes: minute - indiaTime(selected).minute,
+                          ),
+                        );
+                      }),
+                      children: [
+                        for (var minute = 0; minute < 60; minute++)
+                          Center(
+                            child: Text(
+                              minute.toString().padLeft(2, '0'),
+                              style: textStyle,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              valid
+                  ? 'Scroll hours forward past midnight for Next Day.'
+                  : 'End time must be later than Start Time and must not have passed.',
+              style: valid
+                  ? Theme.of(context).textTheme.bodySmall
+                  : TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('assignment-time-confirm'),
+          onPressed: valid ? () => Navigator.pop(context, selected) : null,
+          child: const Text('Set Time'),
+        ),
+      ],
+    );
+  }
+}
+
 class _AssignmentForm extends StatefulWidget {
   const _AssignmentForm({
     super.key,
@@ -1471,63 +1652,36 @@ class _AssignmentFormState extends State<_AssignmentForm> {
   late DateTime? endsAt = DateTime.tryParse(
     '${widget.existing?['scheduled_end']}',
   );
-  late DateTime endDate = endsAt != null
-      ? plainDate(indiaTime(endsAt!))
-      : _defaultEndDate();
   bool busy = false;
   String? error;
-  DateTime _defaultEndDate() {
-    final selected = plainDate(
-      widget.date,
-    ).add(Duration(days: widget.shift == Shift.night ? 1 : 0));
-    final startDay = plainDate(indiaTime(startsAt));
-    return selected.isBefore(startDay) ? startDay : selected;
-  }
-
-  DateTime _clockInstant(DateTime day, TimeOfDay time) => DateTime.utc(
-    day.year,
-    day.month,
-    day.day,
-    time.hour,
-    time.minute,
-  ).subtract(const Duration(hours: 5, minutes: 30));
 
   Future<void> _chooseTime(bool start) async {
-    final current = start
+    var current = start
         ? startsAt
         : endsAt ?? startsAt.add(const Duration(hours: 1));
-    final picked = await showTimePicker(
+    if (!start && !current.isAfter(startsAt)) {
+      current = current.add(
+        Duration(days: startsAt.difference(current).inDays + 1),
+      );
+    }
+    final picked = await showDialog<DateTime>(
       context: context,
-      initialTime: TimeOfDay.fromDateTime(indiaTime(current)),
-      helpText: start
-          ? 'Assignment Start Time (IST)'
-          : 'Assignment End Time (IST)',
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: false),
-        child: child!,
+      builder: (_) => _AssignmentTimePicker(
+        initial: current,
+        after: start ? null : startsAt,
       ),
     );
     if (picked == null || !mounted) return;
-    var selectedEnd = start ? null : _clockInstant(endDate, picked);
-    if (selectedEnd != null &&
-        !selectedEnd.isAfter(startsAt) &&
-        endDate == plainDate(indiaTime(startsAt))) {
-      final nextDate = endDate.add(const Duration(days: 1));
-      final useNextDay = await confirm(
-        context,
-        'Overnight Assignment?',
-        'The end time is earlier than the start time. Use ${prettyDate(nextDate)} as the End Date?',
-        action: 'Use Next Day',
-      );
-      if (!mounted) return;
-      if (useNextDay) selectedEnd = _clockInstant(nextDate, picked);
-    }
     setState(() {
       if (start) {
-        startsAt = _clockInstant(indiaTime(startsAt), picked);
+        startsAt = picked;
+        if (endsAt != null && !endsAt!.isAfter(startsAt)) {
+          endsAt = endsAt!.add(
+            Duration(days: startsAt.difference(endsAt!).inDays + 1),
+          );
+        }
       } else {
-        endsAt = selectedEnd;
-        endDate = plainDate(indiaTime(endsAt!));
+        endsAt = picked;
       }
       error = null;
     });
@@ -1658,55 +1812,38 @@ class _AssignmentFormState extends State<_AssignmentForm> {
         if (machine != null && programs.isEmpty)
           const Text('No eligible job programs for this DIA.'),
         if (selected != null) _jobDetails(selected),
-        DateField(
-          'Start Date',
-          plainDate(indiaTime(startsAt)),
-          busy
-              ? null
-              : (value) => setState(() {
-                  startsAt = _clockInstant(
-                    value,
-                    TimeOfDay.fromDateTime(indiaTime(startsAt)),
-                  );
-                  error = null;
-                }),
-          key: const ValueKey('assignment-start-date'),
-        ),
         OutlinedButton.icon(
           key: const ValueKey('assignment-start-time'),
           onPressed: busy ? null : () => _chooseTime(true),
           icon: const Icon(Icons.schedule),
-          label: Text(
-            'Start Time · ${DateFormat('h:mm a').format(indiaTime(startsAt))} IST',
-            textAlign: TextAlign.center,
+          label: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(
+                'Start Time · ${DateFormat('h:mm a').format(indiaTime(startsAt))} IST',
+              ),
+              _assignmentDayIndicator(DateTime.now(), startsAt),
+            ],
           ),
-        ),
-        DateField(
-          'End Date',
-          endDate,
-          busy
-              ? null
-              : (value) => setState(() {
-                  endDate = plainDate(value);
-                  if (endsAt != null) {
-                    endsAt = _clockInstant(
-                      endDate,
-                      TimeOfDay.fromDateTime(indiaTime(endsAt!)),
-                    );
-                  }
-                  error = null;
-                }),
-          key: const ValueKey('assignment-end-date'),
         ),
         OutlinedButton.icon(
           key: const ValueKey('assignment-end-time'),
           onPressed: busy ? null : () => _chooseTime(false),
           icon: const Icon(Icons.schedule),
-          label: Text(
-            endsAt == null
-                ? 'End Time · Required'
-                : 'End Time · ${DateFormat('h:mm a').format(indiaTime(endsAt!))} IST',
-            textAlign: TextAlign.center,
+          label: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(
+                endsAt == null
+                    ? 'End Time · Required'
+                    : 'End Time · ${DateFormat('h:mm a').format(indiaTime(endsAt!))} IST',
+              ),
+              if (endsAt != null) _assignmentDayIndicator(startsAt, endsAt!),
+            ],
           ),
         ),
         if (endsAt != null && !endValid)
