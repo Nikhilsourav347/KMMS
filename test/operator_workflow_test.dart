@@ -319,11 +319,11 @@ void main() {
       );
       await tap(tester, 'Operator Login');
       await tester.enterText(
-        field('Login mobile'),
+        field('Mobile Number'),
         ' ${credentials['login']} ',
       );
       await tester.enterText(field('Password'), ' ${credentials['password']} ');
-      await tap(tester, 'Sign in');
+      await tap(tester, 'Login');
       expect(signedIn?.name, 'Sample Operator');
       expect(signedIn?.role, StaffRole.operator);
       expect(find.text('The login or password is incorrect.'), findsNothing);
@@ -348,11 +348,11 @@ void main() {
     );
     await tap(tester, 'Operator Login');
     await tester.enterText(
-      field('Login mobile'),
+      field('Mobile Number'),
       credentials['login'] as String,
     );
     await tester.enterText(field('Password'), spacedPassword);
-    await tap(tester, 'Sign in');
+    await tap(tester, 'Login');
     expect(signedIn?.role, StaffRole.operator);
     expect(signedIn?.passwordChangeRequired, isFalse);
     expect(find.text('The login or password is incorrect.'), findsNothing);

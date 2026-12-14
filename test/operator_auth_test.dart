@@ -14,7 +14,7 @@ void main() {
 
   for (final temporary in [true, false]) {
     test(
-      'Operator ${temporary ? 'temporary session bridge' : 'established Auth password'} signs in through the real repository',
+      'Operator ${temporary ? 'temporary' : 'permanent'} login uses the authorized backend',
       () async {
         var passwordChangeRequired = temporary;
         final calls = <String>[];
@@ -50,13 +50,15 @@ void main() {
                   headers: {'content-type': 'application/json'},
                 );
               }
-              expect(body['action'], 'operator_temporary_login');
+              expect(body['action'], 'operator_login');
               expect(body['login'], '9876543210');
+              expect(
+                body['password'],
+                temporary ? 'Kumar98765' : ' PermanentPassword!2026 ',
+              );
               return http.Response(
-                temporary
-                    ? '{"refresh_token":"temporary-refresh"}'
-                    : '{"message":"The login or password is incorrect."}',
-                temporary ? 200 : 401,
+                '{"refresh_token":"operator-refresh"}',
+                200,
                 headers: {'content-type': 'application/json'},
               );
             }
@@ -64,11 +66,9 @@ void main() {
               final body = jsonDecode(request.body) as Map<String, dynamic>;
               if (request.url.queryParameters['grant_type'] == 'password') {
                 expect(body['email'], '9876543210@operators.kmms.invalid');
+                expect(body['password'], 'PermanentPassword!2026');
               } else {
-                expect(body['refresh_token'], 'temporary-refresh');
-              }
-              if (!temporary) {
-                expect(body['password'], ' PermanentPassword!2026 ');
+                expect(body['refresh_token'], 'operator-refresh');
               }
               return http.Response(
                 jsonEncode({
@@ -126,6 +126,43 @@ void main() {
           await auth.changePassword('Kumar98765', 'PermanentPassword!2026');
           expect(auth.currentStaff!.passwordChangeRequired, false);
         }
+      },
+    );
+  }
+
+  for (final status in [401, 503]) {
+    test(
+      'Operator backend rejection $status cannot fall back to direct Auth login',
+      () async {
+        final calls = <String>[];
+        final client = SupabaseClient(
+          'https://operator-fixture.supabase.co',
+          'fixture-anon-key',
+          httpClient: MockClient((request) async {
+            calls.add(request.url.path);
+            return http.Response(
+              '{"message":"Operator login unavailable."}',
+              status,
+              headers: {'content-type': 'application/json'},
+            );
+          }),
+        );
+        final auth = SupabaseMillAuth(
+          client,
+          recoveryPending: false,
+          recoveryError: null,
+          clearRecovery: () async {},
+        );
+        addTearDown(() async {
+          await auth.close();
+          await client.dispose();
+        });
+        await expectLater(
+          auth.signIn('9876543210', 'Password!2026', role: StaffRole.operator),
+          throwsA(isA<Exception>()),
+        );
+        expect(calls, ['/functions/v1/ukm-create-account']);
+        expect(auth.currentStaff, isNull);
       },
     );
   }

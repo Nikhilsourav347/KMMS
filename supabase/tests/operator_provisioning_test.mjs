@@ -10,7 +10,8 @@ const source = stripTypeScriptTypes((await readFile(new URL('../functions/ukm-cr
 
 function handler({ role = 'manager', disabled = false, duplicate = false, target = true, validToken = true,
   temporary = true, throttled = false, wrongCurrentPassword = false, gateChanged = false,
-  snapshotName = 'Operator Fixture', displayName = 'Operator Fixture' } = {}) {
+  snapshotName = 'Operator Fixture', displayName = 'Operator Fixture', provisioning = 'available',
+  creationCode, collisionState = 'existing', stateError = false } = {}) {
   let endpoint;
   const created = [], resets = [], calls = [];
   const operatorId = 'a0190000-0000-4000-8000-000000000003';
@@ -21,6 +22,15 @@ function handler({ role = 'manager', disabled = false, duplicate = false, target
   const client = {
     async rpc(name, parameters) {
       calls.push({ name, parameters });
+      if (name === 'ukm_operator_provisioning_state') return { data: {
+        state: duplicate ? 'existing' : parameters.p_recover && (provisioning === 'incomplete' || collisionState === 'incomplete') ? 'recovered' : created.length ? (creationCode ? collisionState : 'existing') :
+          provisioning === 'incomplete' && parameters.p_recover ? 'recovered' : provisioning,
+        id: operatorId, full_name: snapshotName,
+      }, error: stateError ? { message: 'Unavailable' } : null };
+      if (name === 'ukm_operator_login_attempt') return { data: !throttled && !disabled ? {
+        id: operatorId, login: '9999901901', credential_version: 'version-1', password_change_required: temporary,
+      } : null, error: null };
+      if (name === 'ukm_operator_login_success') return { data: !gateChanged, error: null };
       if (name === 'ukm_operator_temporary_attempt') return { data: temporary && !throttled && !disabled ? {
         id: operatorId, login: '9999901901', credential_version: 'version-1',
       } : null, error: null };
@@ -29,14 +39,18 @@ function handler({ role = 'manager', disabled = false, duplicate = false, target
     },
     auth: {
       getUser: async () => ({ data: { user: validToken ? { id: actorId, email: operatorUser.email } : null }, error: null }),
-      signInWithPassword: async () => ({ data: { user: wrongCurrentPassword ? null : operatorUser }, error: wrongCurrentPassword ? {message:'Invalid'} : null }),
+      signInWithPassword: async (input) => {
+        calls.push({ name: 'signInWithPassword', parameters: input });
+        return { data: { user: wrongCurrentPassword ? null : operatorUser,
+          session: { refresh_token: 'verified-user-refresh-token' } }, error: wrongCurrentPassword ? {message:'Invalid'} : null };
+      },
       verifyOtp: async (input) => {
         assert.equal(input.type, 'email');
         assert.equal(input.token_hash, 'one-time-auth-token');
         return { data: { user: operatorUser, session: { refresh_token: 'verified-user-refresh-token' } }, error: null };
       },
       admin: {
-        createUser: async (data) => { created.push(data); return { data: { user: { id: 'a0190000-0000-4000-8000-000000000003' } }, error: null }; },
+        createUser: async (data) => { created.push(data); return { data: { user: creationCode ? null : { id: operatorId } }, error: creationCode ? { code: creationCode } : null }; },
         updateUserById: async (id, data) => { resets.push({ id, ...data }); return { error: null }; },
         getUserById: async () => ({ data: { user: target ? operatorUser : null }, error: null }),
         generateLink: async () => ({ data: { properties: { hashed_token: 'one-time-auth-token' } }, error: null }),
@@ -223,3 +237,72 @@ test('Manager reset snapshots the current operator name without storing its temp
   assert.equal(api.resets[0].app_metadata.ukm_staff_provisioning.full_name, 'New Operator Name');
   assert.equal(JSON.stringify(api.resets).includes(response.body.password), false);
 });
+
+test('distinct normalized mobile numbers get distinct deterministic hidden identifiers', async () => {
+  const emails = [];
+  for (const phone of ['98765-43210', '+91 98765 43210', '9876543211']) {
+    const api = handler();
+    const result = await api.invoke({ ...operator, phone });
+    assert.equal(result.status, 201);
+    assert.equal(result.body.login, phone.replace(/[^0-9]/g, ''));
+    emails.push(api.created[0].email);
+    assert.equal(api.created[0].app_metadata.ukm_staff_provisioning.created_by, 'actor');
+    assert.equal(JSON.stringify(result.body).includes('@'), false);
+  }
+  assert.equal(new Set(emails).size, 3);
+});
+
+for (const creationCode of ['email_exists', 'user_already_exists']) {
+  test(`Auth collision ${creationCode} reports a mobile error without another account`, async () => {
+    const api = handler({ creationCode });
+    const response = await api.invoke(operator);
+    assert.equal(response.status, 409);
+    assert.match(response.body.message, /mobile number/);
+    assert.doesNotMatch(response.body.message, /email/i);
+    assert.equal(api.created.length, 1);
+    assert.equal(api.resets.length, 0);
+  });
+}
+
+for (const options of [{ provisioning: 'incomplete' }, { creationCode: 'email_exists', collisionState: 'incomplete' }]) {
+  test(`incomplete account recovers its original issued credential ${JSON.stringify(options)}`, async () => {
+    const api = handler({ ...options, snapshotName: 'Original Name' });
+    const response = await api.invoke({ ...operator, name: 'Retry Changed Name' });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.password, 'OriginalName99999');
+    assert.deepEqual(api.resets[0], { id: 'a0190000-0000-4000-8000-000000000003', email_confirm: true });
+    assert.ok(api.calls.some(call => call.name === 'ukm_operator_provisioning_state' && call.parameters.p_recover));
+  });
+}
+
+test('unsafe recovery and missing migration fail closed before account mutation', async () => {
+  for (const options of [{ provisioning: 'conflict' }, { stateError: true }]) {
+    const api = handler(options);
+    const result = await api.invoke(operator);
+    assert.ok([409, 503].includes(result.status));
+    assert.equal(api.created.length + api.resets.length, 0);
+    assert.doesNotMatch(result.body.message, /email/i);
+  }
+});
+
+for (const temporary of [true, false]) {
+  test(`unified ${temporary ? 'temporary' : 'permanent'} mobile login uses backend role checks`, async () => {
+    const api = handler({ temporary });
+    const result = await api.invoke({ action: 'operator_login', login: '99999-01901',
+      password: temporary ? 'OperatorFixture99999' : ' PermanentPassword!2026 ' }, '');
+    assert.equal(result.status, 200);
+    assert.equal(result.body.refresh_token, 'verified-user-refresh-token');
+    assert.equal(api.calls[0].name, 'ukm_operator_login_attempt');
+    assert.equal(api.calls.at(-1).name, 'ukm_operator_login_success');
+    if (!temporary) assert.equal(api.calls.find(call => call.name === 'signInWithPassword').parameters.password, ' PermanentPassword!2026 ');
+  });
+}
+
+for (const options of [{ disabled: true }, { throttled: true }, { gateChanged: true }, { temporary: false, wrongCurrentPassword: true }]) {
+  test(`unified login rejects unavailable credentials ${JSON.stringify(options)}`, async () => {
+    const api = handler(options);
+    const result = await api.invoke({ action: 'operator_login', login: '9999901901', password: 'OperatorFixture99999' }, '');
+    assert.equal(result.status, 401);
+    if (options.disabled || options.throttled) assert.equal(api.calls.some(call => call.name === 'signInWithPassword'), false);
+  });
+}

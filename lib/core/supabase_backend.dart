@@ -1019,57 +1019,53 @@ class SupabaseMillAuth implements MillAuth {
   });
 
   @override
-  Future<Staff> signIn(
-    String email,
-    String password, {
-    StaffRole? role,
-  }) => _cloud(() async {
-    var temporarySession = false;
-    if (role == StaffRole.operator) {
-      try {
-        final result = await client.functions
-            .invoke(
-              'ukm-create-account',
-              body: {
-                'action': 'operator_temporary_login',
-                'login': operatorLogin(email),
-                'password': password,
-              },
-            )
-            .timeout(_authTimeout);
-        final refreshToken = result.data is RowData
-            ? result.data['refresh_token']
-            : null;
-        if (refreshToken is String) {
+  Future<Staff> signIn(String email, String password, {StaffRole? role}) =>
+      _cloud(() async {
+        if (role == StaffRole.operator) {
+          if (!validOperatorLogin(email)) {
+            throw const MillError('Enter your 10–15 digit mobile number.');
+          }
+          final result = await client.functions
+              .invoke(
+                'ukm-create-account',
+                body: {
+                  'action': 'operator_login',
+                  'login': operatorLogin(email),
+                  'password': password,
+                },
+              )
+              .timeout(_authTimeout);
+          final refreshToken = result.data is RowData
+              ? result.data['refresh_token']
+              : null;
+          if (refreshToken is! String) {
+            throw const MillError(
+              'Operator login is unavailable. Try again shortly.',
+            );
+          }
           await client.auth.setSession(refreshToken);
-          temporarySession = true;
+        } else {
+          await client.auth
+              .signInWithPassword(
+                email: normalizedEmail(email),
+                password: password,
+              )
+              .timeout(_authTimeout);
         }
-      } on FunctionException {
-        // Established accounts continue through the existing Auth password flow.
-      }
-    }
-    if (!temporarySession) {
-      await client.auth
-          .signInWithPassword(
-            email: role == StaffRole.operator
-                ? operatorEmail(email)
-                : normalizedEmail(email),
-            password: password,
-          )
-          .timeout(_authTimeout);
-    }
-    final staff = await _readStaff();
-    if (staff == null) {
-      throw const MillError(
-        'Ask an administrator to enable your staff profile.',
-      );
-    }
-    if (role != null && staff.role != role) {
-      await signOut();
-      throw MillError('Use ${staff.role.label} Login for this account.');
-    }
-    return staff;
-  });
+        final staff = await _readStaff();
+        if (staff == null) {
+          throw MillError(
+            role == StaffRole.operator
+                ? 'Ask your Manager to enable your operator account.'
+                : 'Ask an administrator to enable your staff profile.',
+          );
+        }
+        if (role != null && staff.role != role) {
+          await signOut();
+          throw MillError('Use ${staff.role.label} Login for this account.');
+        }
+        return staff;
+      });
 
   @override
   Future<void> signOut() => _cloud(() async {

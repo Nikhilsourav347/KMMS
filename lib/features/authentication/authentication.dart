@@ -51,7 +51,9 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() {
           error = friendlyError(failure);
-          needsVerification = failure is EmailVerificationRequired;
+          needsVerification =
+              role != StaffRole.operator &&
+              failure is EmailVerificationRequired;
         });
       }
     } finally {
@@ -145,7 +147,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   decoration: InputDecoration(
                                     errorMaxLines: 3,
                                     labelText: role == StaffRole.operator
-                                        ? 'Login mobile'
+                                        ? 'Mobile Number'
                                         : 'Email address',
                                     prefixIcon: Icon(
                                       role == StaffRole.operator
@@ -157,7 +159,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       role == StaffRole.operator
                                       ? (validOperatorLogin(value ?? '')
                                             ? null
-                                            : 'Enter your 10–15 digit login mobile.')
+                                            : 'Enter your 10–15 digit mobile number.')
                                       : (validEmail(value ?? '')
                                             ? null
                                             : 'Enter a valid work email.'),
@@ -193,14 +195,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                     ),
                                   ),
                                 ),
-                                if (role == StaffRole.operator)
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(vertical: 12),
-                                    child: Text(
-                                      'Use the login and password issued by your Manager. Ask your Manager if you need a password reset.',
-                                    ),
-                                  )
-                                else
+                                if (role != StaffRole.operator)
                                   Align(
                                     alignment: Alignment.centerRight,
                                     child: TextButton(
@@ -248,7 +243,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                           ),
                                         )
                                       : const Icon(Icons.login),
-                                  label: Text(busy ? 'Signing in…' : 'Sign in'),
+                                  label: Text(
+                                    busy
+                                        ? 'Signing in…'
+                                        : role == StaffRole.operator
+                                        ? 'Login'
+                                        : 'Sign in',
+                                  ),
                                 ),
                               ],
                             ),

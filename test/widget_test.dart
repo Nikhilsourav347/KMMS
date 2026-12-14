@@ -749,7 +749,7 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: LoginScreen(auth: auth)));
       await tester.tap(find.text('Operator Login'));
       await tester.pumpAndSettle();
-      expect(find.text('Login mobile'), findsOneWidget);
+      expect(find.text('Mobile Number'), findsOneWidget);
       expect(find.text('Email address'), findsNothing);
       expect(find.text('Forgot password?'), findsNothing);
       final fields = find.byType(TextFormField);
@@ -760,7 +760,10 @@ void main() {
       await tester.tap(action);
       await tester.pumpAndSettle();
       expect(auth.lastLogin, isNull);
-      expect(find.text('Enter your 10–15 digit login mobile.'), findsOneWidget);
+      expect(
+        find.text('Enter your 10–15 digit mobile number.'),
+        findsOneWidget,
+      );
       await tester.enterText(fields.first, '9876543210');
       await tester.tap(action);
       await tester.pumpAndSettle();
