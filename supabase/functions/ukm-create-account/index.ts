@@ -159,7 +159,7 @@ Deno.serve(async (request) => {
       } },
     });
     if (resetError) return respond(400, { message: "Could not reset operator credentials. Try again." });
-    return respond(200, { operator_id: operator.id, login: operator.login, password, password_change_required: true });
+    return respond(200, { operator_id: operator.id, login: operator.login, password, password_change_required: false });
   }
 
   const role = input.role, operator = role === "operator";
@@ -192,7 +192,7 @@ Deno.serve(async (request) => {
     const { data: recovered, error } = await operatorState(true);
     if (error || recovered?.id !== state.id || !["recovered", "existing"].includes(recovered?.state)) return unavailable();
     return respond(200, { operator_id: state.id, login: phone, phone,
-      password: initialPassword(state.full_name, phone), password_change_required: true });
+      password: initialPassword(state.full_name, phone), password_change_required: false });
   }
   if (operator) {
     const { data: state, error } = await operatorState();
@@ -213,7 +213,7 @@ Deno.serve(async (request) => {
   if (operator) {
     const { data: state, error } = await operatorState(true);
     if (error || state?.id !== account.user.id || !["existing", "recovered"].includes(state?.state)) return unavailable();
-    return respond(201, { operator_id: account.user.id, login: phone, phone, password: initialPassword(name, phone), password_change_required: true });
+    return respond(201, { operator_id: account.user.id, login: phone, phone, password: initialPassword(name, phone), password_change_required: false });
   }
   const { error: verificationError } = await service.auth.resend({ type: "signup", email });
   return respond(201, { verification_requested: !verificationError });

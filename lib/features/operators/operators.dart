@@ -92,24 +92,31 @@ String _shift(RowData row) => Shift.values.byName(row['shift'] as String).label;
 int _weight(Iterable<RowData> rolls) =>
     rolls.fold(0, (sum, roll) => sum + grams(roll['weight_kg']));
 
-Widget _table(List<String> columns, List<List<Widget>> records) =>
-    SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: DataTable(
-        headingRowHeight: 44,
-        dataRowMinHeight: 48,
-        dataRowMaxHeight: 76,
-        columnSpacing: 22,
-        columns: [for (final label in columns) DataColumn(label: Text(label))],
-        rows: [
-          for (final record in records)
-            DataRow(cells: [for (final cell in record) DataCell(cell)]),
-        ],
-      ),
-    );
+Widget _table(
+  List<String> columns,
+  List<List<Widget>> records, {
+  ValueChanged<int>? onSelect,
+}) => SingleChildScrollView(
+  scrollDirection: Axis.horizontal,
+  child: DataTable(
+    showCheckboxColumn: false,
+    headingRowHeight: 44,
+    dataRowMinHeight: 48,
+    dataRowMaxHeight: 76,
+    columnSpacing: 22,
+    columns: [for (final label in columns) DataColumn(label: Text(label))],
+    rows: [
+      for (final (index, record) in records.indexed)
+        DataRow(
+          onSelectChanged: onSelect == null ? null : (_) => onSelect(index),
+          cells: [for (final cell in record) DataCell(cell)],
+        ),
+    ],
+  ),
+);
 
 Widget _rollDetailsTable(List<RowData> rolls) => _table(
-  ['Roll No.', 'Weight (kg)', 'Added Time'],
+  ['Roll No.', 'Weight (kg)', 'Entry Date & Time'],
   [
     for (final roll in rolls)
       [
@@ -285,9 +292,10 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
   DateTime date = ShiftWindow.at(DateTime.now()).date;
   Shift shift = ShiftWindow.at(DateTime.now()).shift;
   int section = 0;
+  DateTime? approvalDate;
+  Shift? approvalShift;
   bool busy = false;
   bool get manager => widget.role == StaffRole.manager;
-  _Scope get scope => (date: date, shift: shift);
 
   Future<void> _run(Future<void> Function(OperatorOperations) action) async {
     if (busy) return;
@@ -335,9 +343,7 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(
-      _workspace(manager ? scope : (date: null, shift: null)),
-    );
+    final state = ref.watch(_workspace((date: null, shift: null)));
     return PageBody(
       children: [
         if (manager)
@@ -354,10 +360,12 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
             selected: section,
             pending: state.value == null
                 ? null
-                : rows(state.value!['submissions']).where(_awaiting).length,
+                : rows(
+                    state.value!['submissions'],
+                  ).where(_awaiting).map(_id).toSet().length,
             onSelected: (value) => setState(() => section = value),
           ),
-        if (manager && section != 3)
+        if (manager && section == 0)
           Wrap(
             spacing: 12,
             runSpacing: 12,
@@ -379,6 +387,39 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               ),
             ],
           ),
+        if (manager && section == 2)
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              DateField(
+                approvalDate == null ? 'All Dates' : 'Production Date',
+                approvalDate,
+                busy ? null : (value) => setState(() => approvalDate = value),
+              ),
+              if (approvalDate != null)
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => setState(() => approvalDate = null),
+                  child: const Text('All Dates'),
+                ),
+              SearchPicker(
+                label: 'Approval Shift',
+                value: approvalShift?.name ?? 'all',
+                enabled: !busy,
+                options: {
+                  'all': 'All Shifts',
+                  for (final value in Shift.values) value.name: value.label,
+                },
+                onChanged: (value) => setState(
+                  () => approvalShift = value == 'all'
+                      ? null
+                      : Shift.values.byName(value!),
+                ),
+              ),
+            ],
+          ),
         if (manager && section == 3)
           const _ApprovalHistory()
         else
@@ -389,13 +430,19 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               1 => _operators(data),
               _ => _approvals(data),
             };
-          }, () => ref.invalidate(_workspace(scope))),
+          }, () => ref.invalidate(_workspace((date: null, shift: null)))),
       ],
     );
   }
 
   Widget _assignments(RowData data) {
-    final assignments = rows(data['assignments']);
+    final assignments = rows(data['assignments'])
+        .where(
+          (row) =>
+              !manager ||
+              (_date(row) == isoDate(date) && row['shift'] == shift.name),
+        )
+        .toList();
     final active = assignments.where(_active).toList();
     final future = assignments
         .where((row) => row['ended_at'] == null && !_active(row))
@@ -449,8 +496,9 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                 for (final assignment in active)
                   [
                     TextButton(
-                      onPressed: () =>
-                          _inspect(data, assignment['operator_id'] as String),
+                      onPressed: () => manager
+                          ? _monitor(_id(assignment))
+                          : _inspect(data, assignment['operator_id'] as String),
                       child: Text(cellText(assignment['operator_name'])),
                     ),
                     if (!manager) Text(cellText(assignment['mobile'])),
@@ -496,6 +544,9 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                     ],
                   ],
               ],
+              onSelect: manager
+                  ? (index) => _monitor(_id(active[index]))
+                  : null,
             ),
           ),
         if (manager && future.isNotEmpty)
@@ -569,6 +620,11 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
       ],
     );
   }
+
+  Future<void> _monitor(String assignmentId) => showDialog<void>(
+    context: context,
+    builder: (_) => _AssignmentMonitor(assignmentId: assignmentId),
+  );
 
   Future<void> _inspect(RowData data, String operatorId) async {
     final operator = rows(
@@ -738,7 +794,14 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
   );
 
   Widget _approvals(RowData data) {
-    final submissions = rows(data['submissions']).where(_awaiting).toList();
+    final submissions = rows(data['submissions'])
+        .where(
+          (row) =>
+              _awaiting(row) &&
+              (approvalDate == null || _date(row) == isoDate(approvalDate!)) &&
+              (approvalShift == null || row['shift'] == approvalShift!.name),
+        )
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -784,6 +847,9 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                       ),
                     Text('Total Submitted Rolls: ${rolls.length}'),
                     Text('Total Submitted Roll Weight: ${kg(weight)} kg'),
+                    Text(
+                      'Submission Time: ${dbTimeLabel(submission['submitted_at'] ?? submission['created_at'])}',
+                    ),
                     _approvalCalculation(assignment, weight),
                     ExpansionTile(
                       title: const Text('View Roll Details'),
@@ -810,10 +876,7 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                       onPressed: busy
                           ? null
                           : () => _run((api) async {
-                              final fresh = await api.operatorWorkspace(
-                                date: date,
-                                shift: shift,
-                              );
+                              final fresh = await api.operatorWorkspace();
                               final request = rows(fresh['submissions'])
                                   .where((row) => _id(row) == _id(submission))
                                   .firstOrNull;
@@ -867,10 +930,7 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
                                   current['produced_kg'],
                                 ),
                               );
-                              final refreshed = await api.operatorWorkspace(
-                                date: date,
-                                shift: shift,
-                              );
+                              final refreshed = await api.operatorWorkspace();
                               final receipt = rows(refreshed['submissions'])
                                   .where((row) => _id(row) == _id(request))
                                   .firstOrNull;
@@ -889,6 +949,96 @@ class _ManagementState extends ConsumerState<OperatorManagementScreen> {
               );
             },
           ),
+      ],
+    );
+  }
+}
+
+class _AssignmentMonitor extends ConsumerWidget {
+  const _AssignmentMonitor({required this.assignmentId});
+  final String assignmentId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = _workspace((date: null, shift: null));
+    final state = ref.watch(provider);
+    return AlertDialog(
+      title: const Text('Live Roll Monitoring'),
+      content: SizedBox(
+        width: 580,
+        child: SingleChildScrollView(
+          child: loadView(state, (data) {
+            final assignment = rows(
+              data['assignments'],
+            ).where((row) => _id(row) == assignmentId).firstOrNull;
+            if (assignment == null) {
+              return const Text('This assignment is no longer available.');
+            }
+            final rolls =
+                rows(data['rolls'])
+                    .where((row) => row['assignment_id'] == assignmentId)
+                    .toList()
+                  ..sort(
+                    (a, b) => (a['roll_number'] as int).compareTo(
+                      b['roll_number'] as int,
+                    ),
+                  );
+            final entryTimes =
+                rolls
+                    .map((row) => DateTime.tryParse('${row['created_at']}'))
+                    .nonNulls
+                    .toList()
+                  ..sort();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 10,
+              children: [
+                for (final (label, value) in <(String, Object?)>[
+                  ('Operator Name', assignment['operator_name']),
+                  ('Machine / DIA', _machine(assignment)),
+                  ('Job Number', assignment['job_number']),
+                  ('Party Name', assignment['party']),
+                  (
+                    'Assignment Start Time',
+                    _sessionTime(assignment['scheduled_start']),
+                  ),
+                  (
+                    'Assignment End Time',
+                    _sessionTime(assignment['scheduled_end']),
+                  ),
+                  (
+                    'Last Roll Added Time',
+                    entryTimes.isEmpty
+                        ? 'Not recorded'
+                        : _sessionTime(entryTimes.last.toIso8601String()),
+                  ),
+                ])
+                  Text('$label: ${cellText(value)}'),
+                if (!_active(assignment)) const Text('This session has ended.'),
+                _table(
+                  ['Roll No.', 'Weight (kg)', 'Entry Time'],
+                  [
+                    for (final roll in rolls)
+                      [
+                        Text('${roll['roll_number']}'),
+                        Text(kg(grams(roll['weight_kg']))),
+                        Text(_rollTime(roll)),
+                      ],
+                  ],
+                ),
+                Text('Total Rolls: ${rolls.length}'),
+                Text('Total Roll Weight: ${kg(_weight(rolls))} kg'),
+              ],
+            );
+          }, () => ref.invalidate(provider)),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
       ],
     );
   }
@@ -1046,7 +1196,9 @@ class _OperatorFormState extends State<_OperatorForm> {
                       ? null
                       : () async {
                           try {
-                            final picked = await pickOperatorPhoto();
+                            final picked = widget.operator == null
+                                ? await captureOperatorPhoto()
+                                : await pickOperatorPhoto();
                             if (mounted && picked != null) {
                               setState(() => photo = picked);
                             }
@@ -1058,7 +1210,9 @@ class _OperatorFormState extends State<_OperatorForm> {
                         },
                   borderRadius: BorderRadius.circular(30),
                   child: Tooltip(
-                    message: 'Choose profile photo (optional)',
+                    message: widget.operator == null
+                        ? 'Take profile photo (optional)'
+                        : 'Choose profile photo (optional)',
                     child: _OperatorAvatar(
                       operator: widget.operator,
                       photo: photo,
@@ -1067,6 +1221,25 @@ class _OperatorFormState extends State<_OperatorForm> {
                 ),
               ),
               const Center(child: Text('Profile Photo (optional)')),
+              if (widget.operator == null && photo != null)
+                TextButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          try {
+                            final captured = await captureOperatorPhoto();
+                            if (mounted && captured != null) {
+                              setState(() => photo = captured);
+                            }
+                          } catch (failure) {
+                            if (mounted) {
+                              setState(() => error = friendlyError(failure));
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.camera_alt_outlined),
+                  label: const Text('Retake Photo'),
+                ),
               TextFormField(
                 controller: name,
                 enabled: !busy,
@@ -1294,27 +1467,30 @@ class _AssignmentFormState extends State<_AssignmentForm> {
   late String? programId = widget.existing?['program_id'];
   late DateTime startsAt =
       DateTime.tryParse('${widget.existing?['scheduled_start']}') ??
-      _clockInstant(TimeOfDay.fromDateTime(indiaTime(DateTime.now())));
+      DateTime.now().toUtc();
   late DateTime? endsAt = DateTime.tryParse(
     '${widget.existing?['scheduled_end']}',
   );
+  late DateTime endDate = endsAt != null
+      ? plainDate(indiaTime(endsAt!))
+      : _defaultEndDate();
   bool busy = false;
   String? error;
-  DateTime _clockInstant(TimeOfDay time, {DateTime? after}) {
-    final day = after == null ? widget.date : indiaTime(after);
-    var value = DateTime.utc(
-      day.year,
-      day.month,
-      day.day,
-      time.hour,
-      time.minute,
-    ).subtract(const Duration(hours: 5, minutes: 30));
-    if (widget.shift == Shift.night &&
-        (after == null ? time.hour < 12 : !value.isAfter(after))) {
-      value = value.add(const Duration(days: 1));
-    }
-    return value;
+  DateTime _defaultEndDate() {
+    final selected = plainDate(
+      widget.date,
+    ).add(Duration(days: widget.shift == Shift.night ? 1 : 0));
+    final startDay = plainDate(indiaTime(startsAt));
+    return selected.isBefore(startDay) ? startDay : selected;
   }
+
+  DateTime _clockInstant(DateTime day, TimeOfDay time) => DateTime.utc(
+    day.year,
+    day.month,
+    day.day,
+    time.hour,
+    time.minute,
+  ).subtract(const Duration(hours: 5, minutes: 30));
 
   Future<void> _chooseTime(bool start) async {
     final current = start
@@ -1332,17 +1508,26 @@ class _AssignmentFormState extends State<_AssignmentForm> {
       ),
     );
     if (picked == null || !mounted) return;
+    var selectedEnd = start ? null : _clockInstant(endDate, picked);
+    if (selectedEnd != null &&
+        !selectedEnd.isAfter(startsAt) &&
+        endDate == plainDate(indiaTime(startsAt))) {
+      final nextDate = endDate.add(const Duration(days: 1));
+      final useNextDay = await confirm(
+        context,
+        'Overnight Assignment?',
+        'The end time is earlier than the start time. Use ${prettyDate(nextDate)} as the End Date?',
+        action: 'Use Next Day',
+      );
+      if (!mounted) return;
+      if (useNextDay) selectedEnd = _clockInstant(nextDate, picked);
+    }
     setState(() {
       if (start) {
-        startsAt = _clockInstant(picked);
-        if (endsAt != null) {
-          endsAt = _clockInstant(
-            TimeOfDay.fromDateTime(indiaTime(endsAt!)),
-            after: startsAt,
-          );
-        }
+        startsAt = _clockInstant(indiaTime(startsAt), picked);
       } else {
-        endsAt = _clockInstant(picked, after: startsAt);
+        endsAt = selectedEnd;
+        endDate = plainDate(indiaTime(endsAt!));
       }
       error = null;
     });
@@ -1473,14 +1658,45 @@ class _AssignmentFormState extends State<_AssignmentForm> {
         if (machine != null && programs.isEmpty)
           const Text('No eligible job programs for this DIA.'),
         if (selected != null) _jobDetails(selected),
+        DateField(
+          'Start Date',
+          plainDate(indiaTime(startsAt)),
+          busy
+              ? null
+              : (value) => setState(() {
+                  startsAt = _clockInstant(
+                    value,
+                    TimeOfDay.fromDateTime(indiaTime(startsAt)),
+                  );
+                  error = null;
+                }),
+          key: const ValueKey('assignment-start-date'),
+        ),
         OutlinedButton.icon(
           key: const ValueKey('assignment-start-time'),
           onPressed: busy ? null : () => _chooseTime(true),
           icon: const Icon(Icons.schedule),
           label: Text(
-            'Start Time · ${_sessionTime(startsAt.toIso8601String())}',
+            'Start Time · ${DateFormat('h:mm a').format(indiaTime(startsAt))} IST',
             textAlign: TextAlign.center,
           ),
+        ),
+        DateField(
+          'End Date',
+          endDate,
+          busy
+              ? null
+              : (value) => setState(() {
+                  endDate = plainDate(value);
+                  if (endsAt != null) {
+                    endsAt = _clockInstant(
+                      endDate,
+                      TimeOfDay.fromDateTime(indiaTime(endsAt!)),
+                    );
+                  }
+                  error = null;
+                }),
+          key: const ValueKey('assignment-end-date'),
         ),
         OutlinedButton.icon(
           key: const ValueKey('assignment-end-time'),
@@ -1489,7 +1705,7 @@ class _AssignmentFormState extends State<_AssignmentForm> {
           label: Text(
             endsAt == null
                 ? 'End Time · Required'
-                : 'End Time · ${_sessionTime(endsAt!.toIso8601String())}',
+                : 'End Time · ${DateFormat('h:mm a').format(indiaTime(endsAt!))} IST',
             textAlign: TextAlign.center,
           ),
         ),

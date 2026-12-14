@@ -1,4 +1,4 @@
--- Account gate, self-service permissions and temporary login throttle use only rolled-back fixtures.
+-- Voluntary password changes, self-service permissions and login throttle use rolled-back fixtures.
 begin;
 insert into auth.users(id,email,raw_app_meta_data) values
  ('a0210000-0000-4000-8000-000000000001','9999902101@operators.kmms.invalid',
@@ -8,21 +8,15 @@ insert into auth.users(id,email,raw_app_meta_data) values
 select set_config('request.jwt.claim.sub','a0210000-0000-4000-8000-000000000001',true);
 set local role authenticated;
 do $$ begin
-  if public.ukm_role_for_user() is not null or (public.ukm_profile()->>'password_change_required')::boolean is not true then
-    raise exception 'Temporary account did not retain profile access with protected operations gated.'; end if;
-  begin
-    perform public.ukm_operator_workspace(null,null);
-    raise exception 'Temporary account accessed production.';
-  exception when insufficient_privilege then null; end;
-  begin
-    perform public.ukm_edit_own_operator('Unsafe','',null);
-    raise exception 'Temporary account bypassed its password gate.';
-  exception when insufficient_privilege then null; end;
+  if public.ukm_role_for_user() is distinct from 'operator'::public.ukm_role
+    or (public.ukm_profile()->>'password_change_required')::boolean is not false then
+    raise exception 'Initial credentials did not allow direct Operator access.'; end if;
+  perform public.ukm_operator_workspace(null,null);
   begin
     perform public.ukm_finish_operator_password_change('a0210000-0000-4000-8000-000000000001',gen_random_uuid());
     raise exception 'Client cleared its own credential gate.';
   exception when insufficient_privilege then null; end;
-  if exists(select from public.ukm_operators) then raise exception 'Temporary account inherited operator table reads.'; end if;
+  if (select count(*) from public.ukm_operators)<>1 then raise exception 'Operator lost its scoped profile read.'; end if;
 end $$;
 reset role;
 do $$ declare result jsonb; version uuid;

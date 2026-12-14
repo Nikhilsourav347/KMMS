@@ -5,8 +5,13 @@ import 'operator_photo_native.dart'
     if (dart.library.js_interop) 'operator_photo_web.dart'
     as platform;
 
-Future<Uint8List?> pickOperatorPhoto() async {
-  final bytes = await platform.pickOperatorPhoto();
+Future<Uint8List?> pickOperatorPhoto() =>
+    _validated(platform.pickOperatorPhoto());
+Future<Uint8List?> captureOperatorPhoto() =>
+    _validated(platform.captureOperatorPhoto());
+
+Future<Uint8List?> _validated(Future<Uint8List?> photo) async {
+  final bytes = await photo;
   if (bytes == null) return null;
   final png =
       bytes.length >= 8 &&

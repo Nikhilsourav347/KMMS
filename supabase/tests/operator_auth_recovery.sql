@@ -57,7 +57,7 @@ end $$;
 select set_config('request.jwt.claim.sub','a0230000-0000-4000-8000-000000000011',true);
 set local role authenticated;
 do $$ begin
-  if public.ukm_role_for_user() is not null then raise exception 'Recovered temporary account bypassed its password gate.'; end if;
+  if public.ukm_role_for_user() is distinct from 'operator'::public.ukm_role then raise exception 'Recovered account could not access its Operator dashboard.'; end if;
   begin
     perform public.ukm_operator_provisioning_state('9999902399','a0230000-0000-4000-8000-000000000001',true);
     raise exception 'Client acquired privileged recovery access.';

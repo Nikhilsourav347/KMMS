@@ -36,8 +36,7 @@ class _MillAppState extends State<MillApp> {
           : const Duration(milliseconds: 230),
       child: _destination(context),
     ),
-    role: () =>
-        recovery || staff?.passwordChangeRequired == true ? null : staff?.role,
+    role: () => recovery ? null : staff?.role,
     page: (context, module, role) => ModulePage(
       module: module,
       role: role,
@@ -187,13 +186,6 @@ class _MillAppState extends State<MillApp> {
       );
     }
     if (user.role == StaffRole.operator) {
-      if (user.passwordChangeRequired) {
-        return OperatorPasswordChangeScreen(
-          auth: auth,
-          mandatory: true,
-          onChanged: () => refresh(() => staff = auth.currentStaff),
-        );
-      }
       return OperatorDashboard(
         staff: user,
         theme: theme,

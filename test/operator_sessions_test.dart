@@ -97,6 +97,20 @@ void main() {
           .onChanged!(tomorrow);
       await tester.pumpAndSettle();
       await tap(tester, 'Night');
+      expect(
+        tester
+            .widget<DateField>(
+              find.byKey(const ValueKey('assignment-start-date')),
+            )
+            .value,
+        indiaToday(),
+      );
+      tester
+          .widget<DateField>(
+            find.byKey(const ValueKey('assignment-start-date')),
+          )
+          .onChanged!(tomorrow);
+      await tester.pumpAndSettle();
       final startText = find.textContaining('Start Time ·');
       expect(startText, findsOneWidget);
       expect(find.text('End Time · Required'), findsOneWidget);
@@ -141,6 +155,212 @@ void main() {
         indiaTime(first.add(const Duration(days: 1))).day,
       );
       expect(assignment['active'], isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+  testWidgets(
+    'Day assignment suggests a next-day end and preserves production date and shift',
+    (tester) async {
+      await show(
+        tester,
+        const OperatorManagementScreen(role: StaffRole.manager),
+      );
+      final tomorrow = indiaToday().add(const Duration(days: 1));
+      tester
+          .widget<DateField>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is DateField && widget.label == 'Production Date',
+            ),
+          )
+          .onChanged!(tomorrow);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Day');
+      tester
+          .widget<DateField>(
+            find.byKey(const ValueKey('assignment-start-date')),
+          )
+          .onChanged!(tomorrow);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Select Operator');
+      await tap(tester, 'Session Operator');
+      await tap(tester, 'Select Machine / DIA');
+      await tap(tester, 'DIA 26 · Machine 01');
+      await tap(tester, 'Select Job Number');
+      await tap(
+        tester,
+        '368 · ARK Garments (sample) · Program 1 · Single Jersey',
+      );
+      await chooseTime(
+        tester,
+        'assignment-start-time',
+        const TimeOfDay(hour: 21, minute: 0),
+      );
+      await chooseTime(
+        tester,
+        'assignment-end-time',
+        const TimeOfDay(hour: 9, minute: 30),
+      );
+      expect(find.text('Overnight Assignment?'), findsOneWidget);
+      await tap(tester, 'Use Next Day');
+      expect(
+        tester
+            .widget<DateField>(
+              find.byKey(const ValueKey('assignment-end-date')),
+            )
+            .value,
+        tomorrow.add(const Duration(days: 1)),
+      );
+      await tap(tester, 'Assign Machine & Job');
+      final assignment = rows(
+        (await store.operatorWorkspace())['assignments'],
+      ).single;
+      expect(
+        DateTime.parse(
+          assignment['scheduled_end'] as String,
+        ).difference(DateTime.parse(assignment['scheduled_start'] as String)),
+        const Duration(hours: 12, minutes: 30),
+      );
+      expect(assignment['date'], isoDate(tomorrow));
+      expect(assignment['shift'], Shift.morning.name);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Manager sees unsent rolls and edits live in a read-only assignment monitor',
+    (tester) async {
+      final window = ShiftWindow.at(DateTime.now());
+      await store.assignOperator(
+        operatorId: credentials['operator_id'] as String,
+        machineId: 1,
+        programId: 'local-program-26',
+        date: window.date,
+        shift: window.shift,
+      );
+      final id =
+          rows((await store.operatorWorkspace())['assignments']).single['id']
+              as String;
+      await operator();
+      await store.saveRoll(assignmentId: id, weightGrams: 25500);
+      final first = rows((await store.operatorWorkspace())['rolls']).single;
+      await store.auth.signIn(
+        'manager@example.invalid',
+        'LocalManager!2026',
+        role: StaffRole.manager,
+      );
+      await show(
+        tester,
+        const OperatorManagementScreen(role: StaffRole.manager),
+      );
+      await tap(tester, 'Session Operator');
+      expect(find.text('Live Roll Monitoring'), findsOneWidget);
+      expect(find.text('Total Rolls: 1'), findsOneWidget);
+      expect(find.text('Total Roll Weight: 25.5 kg'), findsOneWidget);
+      expect(find.text('Entry Time'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(FilledButton),
+        ),
+        findsNothing,
+      );
+      await operator();
+      await store.saveRoll(assignmentId: id, weightGrams: 26000);
+      await store.saveRoll(
+        assignmentId: id,
+        existing: first,
+        weightGrams: 24750,
+      );
+      await store.auth.signIn(
+        'manager@example.invalid',
+        'LocalManager!2026',
+        role: StaffRole.manager,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Total Rolls: 2'), findsOneWidget);
+      expect(find.text('Total Roll Weight: 50.75 kg'), findsOneWidget);
+      expect(
+        rows((await store.operatorWorkspace())['rolls']).first['created_at'],
+        first['created_at'],
+      );
+      expect(rows((await store.operatorWorkspace())['submissions']), isEmpty);
+      expect(rows((await store.productionReport())['entries']), isEmpty);
+      await tap(tester, 'Close');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Pending approvals span all dates and shifts independently of assignment filters',
+    (tester) async {
+      final dates = [
+        indiaToday().subtract(const Duration(days: 2)),
+        indiaToday().subtract(const Duration(days: 1)),
+      ];
+      Object? originalEntry;
+      for (var index = 0; index < 2; index++) {
+        await store.assignOperator(
+          operatorId: credentials['operator_id'] as String,
+          machineId: 1,
+          programId: 'local-program-26',
+          date: dates[index],
+          shift: Shift.values[index],
+        );
+        final assignment = rows(
+          (await store.operatorWorkspace())['assignments'],
+        ).last;
+        await operator();
+        await store.saveRoll(
+          assignmentId: assignment['id'] as String,
+          weightGrams: 25500,
+        );
+        originalEntry = rows(
+          (await store.operatorWorkspace())['rolls'],
+        ).last['created_at'];
+        await store.submitRolls(assignment['id'] as String);
+        await expectLater(
+          store.submitRolls(assignment['id'] as String),
+          throwsA(isA<MillError>()),
+        );
+        await store.auth.signIn(
+          'manager@example.invalid',
+          'LocalManager!2026',
+          role: StaffRole.manager,
+        );
+        await store.endOperatorAssignment(assignment['id'] as String);
+      }
+      await show(
+        tester,
+        const OperatorManagementScreen(role: StaffRole.manager),
+      );
+      expect(find.text('2 pending'), findsOneWidget);
+      await tap(tester, 'Night');
+      expect(find.text('2 pending'), findsOneWidget);
+      await tap(tester, 'Day');
+      expect(find.text('2 pending'), findsOneWidget);
+      await tap(tester, 'Production Approvals');
+      expect(find.text('All Dates'), findsOneWidget);
+      expect(find.text('All Shifts'), findsOneWidget);
+      expect(find.text('Awaiting Approval: 2'), findsOneWidget);
+      expect(
+        find.textContaining('${dbDateLabel(isoDate(dates[0]))} · Day Shift'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('${dbDateLabel(isoDate(dates[1]))} · Night Shift'),
+        findsOneWidget,
+      );
+      await tap(tester, 'View Roll Details');
+      expect(find.text('Entry Date & Time'), findsOneWidget);
+      expect(find.text(dbTimeLabel(originalEntry)), findsOneWidget);
+      await tap(tester, 'All Shifts');
+      await tap(tester, 'Day');
+      expect(find.text('Awaiting Approval: 1'), findsOneWidget);
+      expect(find.text('2 pending'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },

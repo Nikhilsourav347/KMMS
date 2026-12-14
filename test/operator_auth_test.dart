@@ -16,7 +16,6 @@ void main() {
     test(
       'Operator ${temporary ? 'temporary' : 'permanent'} login uses the authorized backend',
       () async {
-        var passwordChangeRequired = temporary;
         final calls = <String>[];
         final expires = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
         String segment(Object value) => base64Url
@@ -43,7 +42,6 @@ void main() {
               if (body['action'] == 'change_operator_password') {
                 expect(body['current_password'], 'Kumar98765');
                 expect(body['new_password'], 'PermanentPassword!2026');
-                passwordChangeRequired = false;
                 return http.Response(
                   '{"password_changed":true}',
                   200,
@@ -89,7 +87,7 @@ void main() {
                   'id': _operatorId,
                   'full_name': 'Kumar',
                   'role': 'operator',
-                  'password_change_required': passwordChangeRequired,
+                  'password_change_required': false,
                 }),
                 200,
                 request: request,
@@ -120,7 +118,7 @@ void main() {
           role: StaffRole.operator,
         );
         expect(staff.name, 'Kumar');
-        expect(staff.passwordChangeRequired, temporary);
+        expect(staff.passwordChangeRequired, false);
         expect(calls.first, '/functions/v1/ukm-create-account');
         if (temporary) {
           await auth.changePassword('Kumar98765', 'PermanentPassword!2026');

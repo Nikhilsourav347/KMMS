@@ -729,11 +729,9 @@ class OperatorPasswordChangeScreen extends StatefulWidget {
     super.key,
     required this.auth,
     required this.onChanged,
-    this.mandatory = false,
   });
   final MillAuth auth;
   final VoidCallback onChanged;
-  final bool mandatory;
 
   @override
   State<OperatorPasswordChangeScreen> createState() =>
@@ -774,16 +772,11 @@ class _OperatorPasswordChangeState extends State<OperatorPasswordChangeScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !widget.mandatory,
     child: Scaffold(
-      appBar: AppBar(
-        title: const Text('Change Password'),
-        automaticallyImplyLeading: !widget.mandatory,
-      ),
+      appBar: AppBar(title: const Text('Change Password')),
       body: SafeArea(
         child: PageBody(
           children: [
-            if (widget.mandatory) const Text('Set a new password to continue.'),
             Form(
               key: form,
               child: Column(

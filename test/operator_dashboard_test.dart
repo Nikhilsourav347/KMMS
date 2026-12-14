@@ -282,16 +282,19 @@ void main() {
   });
 
   testWidgets(
-    'first Operator login requires password change before opening operations',
+    'first Operator login opens dashboard and password change remains voluntary',
     (tester) async {
       await signIn(changePassword: false);
-      expect(store.auth.currentStaff!.passwordChangeRequired, isTrue);
+      expect(store.auth.currentStaff!.passwordChangeRequired, isFalse);
       // MillApp owns and closes this backend when it is unmounted.
       appOwnsBackend = true;
       await tester.pumpWidget(MillApp(openBackend: () async => store));
       await tester.pumpAndSettle();
-      expect(find.text('Set a new password to continue.'), findsOneWidget);
-      expect(find.text('Machine Operations'), findsNothing);
+      expect(find.text('Set a new password to continue.'), findsNothing);
+      expect(find.text('Machine Operations'), findsOneWidget);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Change Password');
       await tester.enterText(
         field('Current password'),
         credentials['password'] as String,

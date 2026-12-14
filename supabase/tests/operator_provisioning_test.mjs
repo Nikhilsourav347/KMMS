@@ -158,7 +158,7 @@ test('manager resets only a registered operator and receives fresh credentials',
   assert.equal(response.body.login, '9999901901');
   assert.equal(response.body.password, 'OperatorFixture99999');
   assert.notEqual(api.resets[0].password, response.body.password);
-  assert.equal(response.body.password_change_required, true);
+  assert.equal(response.body.password_change_required, false);
   assert.equal(api.calls[0].name, 'ukm_begin_operator_password_reset');
   assert.equal(api.resets.length, 1);
   const missing = handler({ target: false });

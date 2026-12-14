@@ -193,11 +193,6 @@ class LocalOperatorPreview
         _get('operators', id)['enabled'] != true) {
       throw const MillError('An active Operator account is required.');
     }
-    if (_get('operators', id)['password_change_required'] == true) {
-      throw const MillError(
-        'Change your temporary password before recording production.',
-      );
-    }
     return id;
   }
 
@@ -1355,7 +1350,7 @@ class _LocalAuth implements MillAuth {
     return currentStaff = Staff(
       row['name'] as String,
       StaffRole.operator,
-      passwordChangeRequired: row['password_change_required'] == true,
+      passwordChangeRequired: false,
     );
   }
 
@@ -1418,10 +1413,7 @@ class _LocalAuth implements MillAuth {
     if (currentStaff?.role == StaffRole.operator) ...{
       'details': store._get('operators', userId)['details'],
       'photo_url': store._get('operators', userId)['photo_url'],
-      'password_change_required': store._get(
-        'operators',
-        userId,
-      )['password_change_required'],
+      'password_change_required': false,
     },
   };
   @override

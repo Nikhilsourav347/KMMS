@@ -115,7 +115,7 @@ void main() {
   );
 
   test(
-    'temporary password requires a secure change and local records omit plaintext',
+    'initial password allows production and voluntary changes omit plaintext',
     () async {
       final credentials = await create('Kumar');
       expect(credentials['password'], 'Kumar98765');
@@ -125,8 +125,11 @@ void main() {
         credentials['password'] as String,
         role: StaffRole.operator,
       );
-      expect(store.auth.currentStaff!.passwordChangeRequired, isTrue);
-      await expectLater(store.operatorWorkspace(), throwsA(isA<MillError>()));
+      expect(store.auth.currentStaff!.passwordChangeRequired, isFalse);
+      expect(
+        rows((await store.operatorWorkspace())['assignments']),
+        hasLength(1),
+      );
       await expectLater(
         store.auth.changePassword('wrong', 'OperatorSecure!2026'),
         throwsA(isA<MillError>()),

@@ -15,6 +15,36 @@ void main() {
     expect(await pickOperatorPhoto(), isNull);
   });
 
+  test(
+    'camera capture uses the camera-only native method and handles denied permission',
+    () async {
+      String? method;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        method = call.method;
+        return Uint8List.fromList([255, 216, 255, 224]);
+      });
+      expect(await captureOperatorPhoto(), isNotNull);
+      expect(method, 'capture');
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => throw PlatformException(
+          code: 'permission',
+          message: 'Camera permission denied.',
+        ),
+      );
+      await expectLater(
+        captureOperatorPhoto(),
+        throwsA(
+          isA<MillError>().having(
+            (error) => error.message,
+            'message',
+            contains('permission'),
+          ),
+        ),
+      );
+    },
+  );
+
   test('photo picker accepts PNG and JPEG bytes', () async {
     for (final signature in [
       [137, 80, 78, 71, 13, 10, 26, 10],
