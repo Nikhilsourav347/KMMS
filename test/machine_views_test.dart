@@ -595,9 +595,9 @@ void main() {
           body: EventTile(
             event: {
               'category': 'machine_status',
-              'reset_at': '2000-01-02T04:00:00+00:00',
+              'reset_at': '2000-01-02T02:30:00+00:00',
               'subject': {
-                'time_label': '9:30 AM',
+                'time_label': '8:00 AM',
                 'count': 2,
                 'machines': ['Machine 1', 'Machine 2'],
               },
@@ -607,7 +607,7 @@ void main() {
       ),
     );
     expect(
-      find.text('Automatic Machine Status Reset – 9:30 AM IST'),
+      find.text('Automatic Machine Status Reset – 8:00 AM IST'),
       findsOneWidget,
     );
     expect(

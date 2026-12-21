@@ -33,7 +33,7 @@ The app listens on a single Supabase Realtime channel for operational and inbox 
 - `ukm_jobs` and `ukm_program_totals` summarize current completion and production. `ukm_report_options` builds the linked job, DIA and production date choices.
 - `ukm_save_job`, `ukm_production_sheet` and `ukm_save_production` validate job changes and load or save shift quantities. `ukm_report_selection` drives all three reports and uses the production entry date to calculate period output and balances through the selected end date.
 - `ukm_machine_day` and `ukm_write_running` read and update daily status. `ukm_calendar` and `ukm_manage_booking` load, book and cancel machine dates. `ukm_inbox` and `ukm_mark_read` manage notification visibility and read state.
-- Supabase Cron calls `ukm_reset_daily_machine_status` at **09:30 and 21:00 IST**. It stops running machines, preserves updates made after the scheduled cutoff and records one notification per reset. `ukm_reset_shift` handles rollover for the older shift-status model.
+- Supabase Cron calls `ukm_reset_daily_machine_status` at **8:00 AM and 8:00 PM IST**. It stops running machines, preserves updates made after the scheduled cutoff and records one notification per reset. `ukm_reset_shift` handles rollover for the older shift-status model.
 
 ## Local setup and deployment
 
